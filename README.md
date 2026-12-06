@@ -18,6 +18,7 @@ Visible growth/random size needs `SCALE`, which Minecraft 1.20.4 does not expose
 ## Features
 
 - Store supported ridden mounts as horse items with their genetic stats, health, ownership, training, traits, equipment and relevant cooldowns. Optional chest storage is disabled by default; conversion failure preserves the source.
+- Spawning a horse item makes the spawning player its new Minecraft and BetterHorses owner, allowing horse items to be traded or given to another player.
 - Breed genetic health/speed/jump with configured mutation and maxima. Training supplies separate gameplay bonuses and does not inflate inherited/stored genetic stats.
 - Custom growth progresses from stage 1 to 10 over nine intervals. The default ride/breed threshold is stage 7; size continues increasing to stage 10.
 - Growth schedules only loaded mounts below stage 10. Partial progress is saved across chunk unloading, item storage and restarts. `horse-growth-settings.grow-while-unloaded` and `horse-growth-settings.grow-while-despawned` both default to `false`; enabling either counts that absence when the mount returns, without loading chunks or scanning stored items. Riding pauses also retain partial progress.
