@@ -18,6 +18,7 @@ Visible growth/random size needs `SCALE`, which Minecraft 1.20.4 does not expose
 ## Features
 
 - Store supported ridden mounts as horse items with their genetic stats, health, ownership, training, traits, equipment and relevant cooldowns. Optional chest storage is disabled by default; conversion failure preserves the source.
+- Respawning a horse item assigns both its native Minecraft owner and BetterHorses owner to the spawning player, so horse items can be traded between players.
 - Breed genetic health/speed/jump with configured mutation and maxima. Training supplies separate gameplay bonuses and does not inflate inherited/stored genetic stats.
 - Custom growth progresses from stage 1 to 10 over nine intervals. The default ride/breed threshold is stage 7; size continues increasing to stage 10.
 - Hidden individual sizes default to ±10%, persist on horse and item, apply after growth, and are freshly rolled for offspring rather than inherited.
