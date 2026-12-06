@@ -56,10 +56,12 @@ public class BetterHorses extends JavaPlugin {
     private PostProcessingManager postProcessingManager;
     private HorseInspectionManager horseInspectionManager;
     private HorseGrowthManager horseGrowthManager;
+    private TraitParticleTask traitParticleTask;
 
 
     @Override
     public void onDisable() {
+        cleanupOnDisable("trait particles", () -> { if (traitParticleTask != null) traitParticleTask.shutdown(); });
         cleanupOnDisable("growth", () -> { if (horseGrowthManager != null) horseGrowthManager.shutdown(); });
         cleanupOnDisable("inspection", () -> { if (horseInspectionManager != null) horseInspectionManager.shutdown(); });
         cleanupOnDisable("postprocessing", () -> { if (postProcessingManager != null) postProcessingManager.shutdown(); });
@@ -105,12 +107,8 @@ public class BetterHorses extends JavaPlugin {
         postProcessingManager = new PostProcessingManager(this);
         postProcessingManager.start();
 
-        Bukkit.getScheduler().runTaskTimer(
-                this,
-                new TraitParticleTask(),
-                20L, // delay 1s
-                20L  // repeat every 1s
-        );
+        traitParticleTask = new TraitParticleTask(this);
+        traitParticleTask.start();
         debugLog("PLUGIN", "ENABLE_COMPLETE", true, "BetterHorses plugin enabled successfully.");
     }
 
@@ -128,6 +126,10 @@ public class BetterHorses extends JavaPlugin {
 
     public HorseGrowthManager getHorseGrowthManager() {
         return horseGrowthManager;
+    }
+
+    public TraitParticleTask getTraitParticleTask() {
+        return traitParticleTask;
     }
 
     /** Request a coalesced shader update; safe to call from any thread. */
@@ -157,6 +159,7 @@ public class BetterHorses extends JavaPlugin {
         reloadConfig();
         WorldAccessPolicy.reload(this);
         if (horseGrowthManager != null) horseGrowthManager.reload();
+        if (traitParticleTask != null) traitParticleTask.reload();
         listenerRegistrationManager.synchronize();
         languageManager.reload();
         if (postProcessingManager != null) postProcessingManager.reload();

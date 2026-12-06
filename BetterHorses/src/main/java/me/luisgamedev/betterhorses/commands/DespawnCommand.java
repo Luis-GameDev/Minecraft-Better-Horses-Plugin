@@ -76,6 +76,7 @@ public class DespawnCommand {
             return true;
         }
         if (plugin.getHorseGrowthManager() != null) plugin.getHorseGrowthManager().forget(horse);
+        if (plugin.getTraitParticleTask() != null) plugin.getTraitParticleTask().forget(horse);
         delivery.commit();
         if (wasLeashed && HorseItemTransaction.owned(location)) {
             location.getWorld().dropItemNaturally(location, new ItemStack(Material.LEAD));

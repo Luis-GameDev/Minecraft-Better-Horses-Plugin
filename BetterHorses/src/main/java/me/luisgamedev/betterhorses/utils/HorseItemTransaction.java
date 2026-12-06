@@ -56,8 +56,9 @@ public final class HorseItemTransaction {
     public static void removeTemporary(BetterHorses plugin, Entity entity) {
         if (entity == null) return;
         entity.remove();
-        if (entity instanceof AbstractHorse horse && !horse.isValid() && plugin.getHorseGrowthManager() != null) {
-            plugin.getHorseGrowthManager().forget(horse);
+        if (entity instanceof AbstractHorse horse && !horse.isValid()) {
+            if (plugin.getHorseGrowthManager() != null) plugin.getHorseGrowthManager().forget(horse);
+            if (plugin.getTraitParticleTask() != null) plugin.getTraitParticleTask().forget(horse);
         }
     }
 
