@@ -10,6 +10,7 @@ import org.bukkit.enchantments.Enchantment;
 import org.bukkit.enchantments.EnchantmentTarget;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.ItemType;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.potion.PotionEffectTypeCategory;
@@ -37,6 +38,19 @@ public final class TestRegistryAccess implements RegistryAccess {
                 case "get", "getOrThrow" -> values.computeIfAbsent((NamespacedKey) args[0], key -> {
                     if (kind.equals("mob_effect")) return new TestPotion(key);
                     if (kind.equals("enchantment") || kind.equals(Enchantment.class.getName())) return new TestEnchantment(key);
+                    if (kind.equals("item") || kind.equals(ItemType.class.getName())) {
+                        Material material = Material.matchMaterial(key.getKey());
+                        if (material == null || material.isAir()) return null;
+                        return (ItemType) Proxy.newProxyInstance(ItemType.class.getClassLoader(),
+                                new Class<?>[]{ItemType.class}, (target, getter, arguments) -> switch (getter.getName()) {
+                                    case "getKey" -> key;
+                                    case "asMaterial" -> material;
+                                    case "getMaxStackSize" -> material == Material.SADDLE ? 1 : 64;
+                                    case "equals" -> target == arguments[0];
+                                    case "hashCode" -> key.hashCode();
+                                    default -> TraitLifecycleRegressionTest.zero(getter.getReturnType());
+                                });
+                    }
                     if (kind.equals("damage_type")) return (DamageType) Proxy.newProxyInstance(DamageType.class.getClassLoader(),
                             new Class<?>[]{DamageType.class}, (target, getter, arguments) -> switch (getter.getName()) {
                                 case "getKey" -> key;

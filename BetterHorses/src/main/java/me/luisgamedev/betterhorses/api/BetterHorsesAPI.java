@@ -65,6 +65,20 @@ import me.luisgamedev.betterhorses.utils.NeuteringPolicy;
 
 public class BetterHorsesAPI {
 
+    /** Creates one empty container, or null when the optional feature is disabled. */
+    public static @Nullable ItemStack createEmptyHorseItem() { return createEmptyHorseItem(null); }
+
+    /** Formats with the player's PlaceholderAPI context; call on their owning thread. */
+    public static @Nullable ItemStack createEmptyHorseItem(@Nullable Player player) {
+        return me.luisgamedev.betterhorses.utils.EmptyHorseItems.create(player);
+    }
+
+    /** Identifies an empty container independently of the current feature setting. */
+    public static boolean isEmptyHorseItem(@Nullable ItemStack item) {
+        return me.luisgamedev.betterhorses.utils.EmptyHorseItems.isEmpty(item);
+    }
+
+
     /** Refresh after a silent placeholder, permission, or player-state change. Safe from any thread. */
     public static void refreshShaders(Player player) {
         BetterHorses plugin = BetterHorses.getInstance();
@@ -197,6 +211,7 @@ public class BetterHorsesAPI {
     }
 
     public static @Nullable AbstractHorse toHorse(@Nonnull ItemStack item, @Nonnull Player player) {
+        if (me.luisgamedev.betterhorses.utils.EmptyHorseItems.hasEmptyMarker(item)) return null;
         normalizeStoredStats(item, player);
         ItemMeta meta = item.getItemMeta();
         if (meta == null) return null;
@@ -720,7 +735,7 @@ public class BetterHorsesAPI {
         ItemMeta meta = item.getItemMeta();
         if (meta == null) return HorseItemTextureData.empty();
         HorseItemTextureData pdcData = readTextureData(meta.getPersistentDataContainer());
-        Integer cmd = meta.hasCustomModelData() ? meta.getCustomModelData() : pdcData.getCustomModelData();
+        Integer cmd = meta.hasCustomModelData() ? Integer.valueOf(meta.getCustomModelData()) : pdcData.getCustomModelData();
         return new HorseItemTextureData(cmd, pdcData.getItemModel(), pdcData.getCitString(), pdcData.getModelString());
     }
 
@@ -1030,6 +1045,7 @@ public class BetterHorsesAPI {
     }
 
     public static boolean isHorseItem(ItemStack itemStack) {
+        if (me.luisgamedev.betterhorses.utils.EmptyHorseItems.hasEmptyMarker(itemStack)) return false;
         if (itemStack == null || !itemStack.hasItemMeta()) return false;
         PersistentDataContainer data = itemStack.getItemMeta().getPersistentDataContainer();
         return data.has(BetterHorseKeys.GENDER, PersistentDataType.STRING)
