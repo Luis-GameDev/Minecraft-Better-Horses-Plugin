@@ -5,7 +5,6 @@ import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent;
 import me.luisgamedev.betterhorses.BetterHorses;
 import me.luisgamedev.betterhorses.inspection.HorseInspectionManager;
 import me.luisgamedev.betterhorses.scheduler.ScheduledTaskHandle;
-import me.luisgamedev.betterhorses.traits.TraitParticleResolver;
 import me.luisgamedev.betterhorses.utils.MountConfig;
 import me.luisgamedev.betterhorses.utils.SupportedMountType;
 import me.luisgamedev.betterhorses.utils.WorldAccessPolicy;
@@ -13,7 +12,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
-import org.bukkit.Particle;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.AbstractHorse;
 import org.bukkit.event.EventHandler;
@@ -30,21 +28,19 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Event-driven, entity-owned growth and trait indicator processing. */
+/** Event-driven, entity-owned growth processing. */
 public final class HorseGrowthManager implements Listener {
     private static final int MAX_STAGE = 10;
     private final BetterHorses plugin;
     private volatile boolean stopped;
     private final NamespacedKey growthKey;
     private final NamespacedKey growthUpdatedKey;
-    private final NamespacedKey traitKey;
     private final ConcurrentMap<UUID, GrowthTask> tasks = new ConcurrentHashMap<>();
 
     public HorseGrowthManager(BetterHorses plugin) {
         this.plugin = plugin;
         growthKey = new NamespacedKey(plugin, "growth_stage");
         growthUpdatedKey = new NamespacedKey(plugin, "growth_updated_at");
-        traitKey = new NamespacedKey(plugin, "trait");
     }
 
     public void start() {
@@ -140,7 +136,6 @@ public final class HorseGrowthManager implements Listener {
         SupportedMountType type = SupportedMountType.fromEntity(horse).orElse(null);
         if (type == null || !type.isEnabled(config)) return;
         processGrowth(horse, type, config);
-        processParticle(horse, config);
     }
 
     private void processGrowth(AbstractHorse horse, SupportedMountType type, FileConfiguration config) {
@@ -196,19 +191,4 @@ public final class HorseGrowthManager implements Listener {
         HorseSize.apply(horse, scale, plugin.getConfig());
     }
 
-    private void processParticle(AbstractHorse horse, FileConfiguration config) {
-        if (!config.getBoolean("settings.trait-particle-indicator", false)
-                || !config.getBoolean("traits.enabled", true)) return;
-        String trait = horse.getPersistentDataContainer().get(traitKey, PersistentDataType.STRING);
-        if (trait == null || !config.getBoolean("traits." + trait.toLowerCase() + ".enabled", false)) return;
-        Particle fallback = switch (trait.toLowerCase()) {
-            case "hellmare" -> Particle.FLAME; case "ghosthorse" -> me.luisgamedev.betterhorses.utils.RuntimeCompat.particle("SMOKE", "SMOKE_NORMAL");
-            case "dashboost" -> Particle.SWEEP_ATTACK; case "revenantcurse" -> Particle.SOUL;
-            case "frosthooves" -> Particle.SNOWFLAKE; case "kickback" -> Particle.CRIT;
-            case "fireheart" -> Particle.LAVA; case "heavenhooves" -> Particle.GLOW;
-            default -> Particle.CLOUD;
-        };
-        horse.getWorld().spawnParticle(TraitParticleResolver.getTraitParticle(trait.toLowerCase(), fallback),
-                horse.getLocation().add(0, 1.2, 0), 2, .3, .2, .3, .01);
-    }
 }

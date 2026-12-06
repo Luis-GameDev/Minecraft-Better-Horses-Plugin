@@ -75,7 +75,13 @@ public final class BetterHorse {
         } else {
             data.set(BetterHorseKeys.TRAIT, PersistentDataType.STRING, normalized);
         }
-        if (!Objects.equals(previous, normalized)) refreshShaders();
+        if (!Objects.equals(previous, normalized)) {
+            BetterHorses plugin = BetterHorses.getInstance();
+            if (plugin != null && plugin.getTraitParticleTask() != null) {
+                plugin.getTraitParticleTask().reconcile(handle);
+            }
+            refreshShaders();
+        }
     }
 
     public Optional<Integer> getGrowthStage() {

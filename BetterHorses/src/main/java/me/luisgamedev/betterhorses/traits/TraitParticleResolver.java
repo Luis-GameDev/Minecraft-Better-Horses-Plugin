@@ -3,6 +3,7 @@ package me.luisgamedev.betterhorses.traits;
 import me.luisgamedev.betterhorses.BetterHorses;
 import me.luisgamedev.betterhorses.utils.RuntimeCompat;
 import org.bukkit.Particle;
+import org.bukkit.configuration.file.FileConfiguration;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.Locale;
@@ -20,11 +21,16 @@ public final class TraitParticleResolver {
     }
 
     public static Particle getTraitParticle(String traitKey, Particle fallback) {
+        return getTraitParticle(BetterHorses.getInstance().getConfig(), traitKey, fallback);
+    }
+
+    /** Resolve against one immutable configuration snapshot during lifecycle reconciliation. */
+    public static Particle getTraitParticle(FileConfiguration config, String traitKey, Particle fallback) {
         BetterHorses plugin = BetterHorses.getInstance();
         String path = "traits." + traitKey + ".particle";
         // Every trait emitter uses a no-data overload, including callers' fallback particles.
         if (fallback.getDataType() != Void.class) fallback = Particle.CLOUD;
-        String configured = plugin.getConfig().getString(path, fallback.name());
+        String configured = config.getString(path, fallback.name());
 
         if (configured == null || configured.isBlank()) {
             return fallback;
