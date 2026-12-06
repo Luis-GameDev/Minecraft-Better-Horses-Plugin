@@ -53,7 +53,6 @@ import java.util.Base64;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.UUID;
 import me.luisgamedev.betterhorses.utils.HorseDataValidator;
 import me.luisgamedev.betterhorses.growing.GrowthScale;
 import me.luisgamedev.betterhorses.growing.GrowthProgress;
@@ -211,7 +210,6 @@ public class BetterHorsesAPI {
         Double speed = data.get(BetterHorseKeys.SPEED, PersistentDataType.DOUBLE);
         Double jump = data.get(BetterHorseKeys.JUMP, PersistentDataType.DOUBLE);
         String gender = data.get(BetterHorseKeys.GENDER, PersistentDataType.STRING);
-        String ownerUUID = data.get(BetterHorseKeys.OWNER, PersistentDataType.STRING);
         String styleStr = data.get(BetterHorseKeys.STYLE, PersistentDataType.STRING);
         String colorStr = data.get(BetterHorseKeys.COLOR, PersistentDataType.STRING);
         String saddleStr = data.get(BetterHorseKeys.SADDLE, PersistentDataType.STRING);
@@ -319,12 +317,8 @@ public class BetterHorsesAPI {
         setAttribute(horse, AttributeResolver.horseJumpStrength(), jump);
         horse.setHealth(restoredHealth);
         horse.setTamed(true);
-        AnimalTamer restoredOwner = player;
-        if (ownerUUID != null) {
-            try { restoredOwner = Bukkit.getOfflinePlayer(UUID.fromString(ownerUUID)); }
-            catch (IllegalArgumentException ignored) { ownerUUID = null; }
-        }
-        horse.setOwner(restoredOwner);
+        // Horse items are transferable: the player spawning this item becomes its owner.
+        horse.setOwner(player);
 
         PersistentDataContainer horseData = horse.getPersistentDataContainer();
         HorseSize.copy(data, horseData, BetterHorses.getInstance().getConfig());
@@ -351,7 +345,7 @@ public class BetterHorsesAPI {
         horseData.set(BetterHorseKeys.TRAINING_BRUSH_COOLDOWN, PersistentDataType.LONG, brushTrainingCooldown);
         horseData.set(BetterHorseKeys.TRAINING_FEED_COOLDOWN, PersistentDataType.LONG, feedTrainingCooldown);
 
-        horseData.set(BetterHorseKeys.OWNER, PersistentDataType.STRING, restoredOwner.getUniqueId().toString());
+        horseData.set(BetterHorseKeys.OWNER, PersistentDataType.STRING, player.getUniqueId().toString());
         horseData.set(BetterHorseKeys.GENDER, PersistentDataType.STRING, gender);
         horseData.set(BetterHorseKeys.MOUNT_TYPE, PersistentDataType.STRING, mountType.getEntityType().name());
         if (camelHusk) {

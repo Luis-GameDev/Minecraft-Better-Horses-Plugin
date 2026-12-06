@@ -19,6 +19,7 @@ import me.luisgamedev.betterhorses.utils.HorseItemTransaction;
 import sun.misc.Unsafe;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.bukkit.inventory.*;
 import java.lang.reflect.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -75,6 +76,120 @@ class HorseItemTransactionRegressionTest {
 
   private static ItemStack horseItem(Fixture f) {
     return BetterHorsesAPI.createHorseItem(20,.2,.7,"male","named",null,null,false,"none",false,10,null);
+  }
+  private static ItemStack ownedHorseItem(Fixture f,Player originalOwner) throws Exception {
+    ItemStack item=BetterHorsesAPI.createHorseItem(20,.2,.7,"male","named",originalOwner,null,false,"none",false,10,null);
+    // The shared fixture otherwise maps every offline UUID to the respawner,
+    // hiding the old behavior that restored the item's previous owner.
+    Server original=Bukkit.getServer();
+    field(Bukkit.class,"server").set(null,proxy(Server.class,(target,method,args)->
+        method.getName().equals("getOfflinePlayer")?originalOwner:method.invoke(original,args)));
+    return item;
+  }
+  private static AtomicReference<AnimalTamer> captureNativeOwner(Actor<Horse> horse) throws Exception {
+    AtomicReference<AnimalTamer> owner=new AtomicReference<>();
+    Horse captured=proxy(Horse.class,(target,method,args)->switch(method.getName()) {
+      case "setOwner"->{owner.set((AnimalTamer)args[0]);yield null;}
+      case "getOwner"->owner.get();
+      default->horse.invoke(target,method,args);
+    });
+    field(Actor.class,"handle").set(horse,captured);
+    return owner;
+  }
+  @Test void respawnerBecomesNativeAndStoredOwnerAndRecaptureKeepsTheNewOwner() throws Exception {
+    try(Fixture f=new Fixture()) {
+      prepareApi(f);
+      Actor<Player> previous=f.actor(Player.class);
+      ItemStack item=ownedHorseItem(f,previous.handle);
+      Actor<Horse> restored=f.actor(Horse.class);
+      AtomicReference<AnimalTamer> owner=captureNativeOwner(restored);
+      f.spawnResult=restored;
+      assertSame(restored.handle,BetterHorsesAPI.toHorse(item,f.player.handle));
+      assertSame(f.player.handle,owner.get());
+      assertEquals(f.player.id.toString(),restored.values.get(BetterHorseKeys.OWNER));
+      assertEquals(previous.id.toString(),item.getItemMeta().getPersistentDataContainer().get(BetterHorseKeys.OWNER,PersistentDataType.STRING));
+      ItemStack recaptured=BetterHorsesAPI.toItem(restored.handle,previous.handle);
+      assertNotNull(recaptured);
+      assertEquals(f.player.id.toString(),recaptured.getItemMeta().getPersistentDataContainer().get(BetterHorseKeys.OWNER,PersistentDataType.STRING));
+    }
+  }
+  @Test void missingOrMalformedStoredOwnersStillAssignTheRespawningPlayer() throws Exception {
+    for(String storedOwner:new String[]{null,"not-a-uuid",""}) try(Fixture f=new Fixture()) {
+      prepareApi(f);
+      ItemStack item=horseItem(f);
+      ItemMeta meta=item.getItemMeta();
+      if(storedOwner!=null) meta.getPersistentDataContainer().set(BetterHorseKeys.OWNER,PersistentDataType.STRING,storedOwner);
+      item.setItemMeta(meta);
+      Actor<Horse> restored=f.actor(Horse.class);
+      AtomicReference<AnimalTamer> owner=captureNativeOwner(restored);
+      f.spawnResult=restored;
+      assertSame(restored.handle,BetterHorsesAPI.toHorse(item,f.player.handle));
+      assertSame(f.player.handle,owner.get());
+      assertEquals(f.player.id.toString(),restored.values.get(BetterHorseKeys.OWNER));
+      assertEquals(storedOwner,item.getItemMeta().getPersistentDataContainer().get(BetterHorseKeys.OWNER,PersistentDataType.STRING));
+    }
+  }
+  @Test void rightClickRespawnTransfersBothOwnersToThePlayerUsingTheItem() throws Exception {
+    try(Fixture f=new Fixture()) {
+      prepareApi(f);
+      f.config.set("settings.allow-rightclick-spawn",true);
+      f.held=ownedHorseItem(f,f.actor(Player.class).handle);
+      Actor<Horse> restored=f.actor(Horse.class);
+      AtomicReference<AnimalTamer> owner=captureNativeOwner(restored);
+      f.spawnResult=restored;
+      var click=new org.bukkit.event.player.PlayerInteractEvent(f.player.handle,org.bukkit.event.block.Action.RIGHT_CLICK_AIR,f.held,null,org.bukkit.block.BlockFace.SELF,EquipmentSlot.HAND);
+      new RightClickListener().onRightClick(click);
+      assertTrue(restored.valid);
+      assertEquals(0,f.held.getAmount());
+      assertSame(f.player.handle,owner.get());
+      assertEquals(f.player.id.toString(),restored.values.get(BetterHorseKeys.OWNER));
+    }
+  }
+  @Test void cancelledOwnershipTransferPreservesTheSourceForASuccessfulCommandRetry() throws Exception {
+    try(Fixture f=new Fixture()) {
+      prepareApi(f);
+      Actor<Player> previous=f.actor(Player.class);
+      f.held=ownedHorseItem(f,previous.handle);
+      Actor<Horse> restored=f.actor(Horse.class);
+      AtomicReference<AnimalTamer> owner=captureNativeOwner(restored);
+      f.spawnResult=restored;
+      AtomicInteger events=new AtomicInteger();
+      hookEvent(event->{if(event instanceof BetterHorseSpawnEvent e) {
+        events.incrementAndGet();
+        assertSame(f.player.handle,e.getHorse().getOwner());
+        assertEquals(f.player.id.toString(),e.getHorse().getPersistentDataContainer().get(BetterHorseKeys.OWNER,PersistentDataType.STRING));
+        assertEquals(previous.id.toString(),e.getSourceItem().getItemMeta().getPersistentDataContainer().get(BetterHorseKeys.OWNER,PersistentDataType.STRING));
+        e.setCancelled(true);
+      }});
+      assertTrue(RespawnCommand.spawnHorseFromItem(f.player.handle));
+      assertEquals(1,events.get());
+      assertFalse(restored.valid);
+      assertSame(f.player.handle,owner.get());
+      assertEquals(1,f.held.getAmount());
+      assertEquals(previous.id.toString(),f.held.getItemMeta().getPersistentDataContainer().get(BetterHorseKeys.OWNER,PersistentDataType.STRING));
+      Actor<Horse> next=f.actor(Horse.class);
+      AtomicReference<AnimalTamer> nextOwner=captureNativeOwner(next);
+      f.spawnResult=next;
+      hookEvent(event->{});
+      assertTrue(RespawnCommand.spawnHorseFromItem(f.player.handle));
+      assertTrue(next.valid);
+      assertEquals(0,f.held.getAmount());
+      assertSame(f.player.handle,nextOwner.get());
+      assertEquals(f.player.id.toString(),next.values.get(BetterHorseKeys.OWNER));
+    }
+  }
+  @Test void invalidHorseDataDoesNotChangeTheSourceItemsOwner() throws Exception {
+    try(Fixture f=new Fixture()) {
+      prepareApi(f);
+      Actor<Player> previous=f.actor(Player.class);
+      ItemStack item=ownedHorseItem(f,previous.handle);
+      ItemMeta meta=item.getItemMeta();
+      meta.getPersistentDataContainer().remove(BetterHorseKeys.HEALTH);
+      item.setItemMeta(meta);
+      assertNull(BetterHorsesAPI.toHorse(item,f.player.handle));
+      assertEquals(1,item.getAmount());
+      assertEquals(previous.id.toString(),item.getItemMeta().getPersistentDataContainer().get(BetterHorseKeys.OWNER,PersistentDataType.STRING));
+    }
   }
   @Test void itemSnapshotPreservesHalfAnIntervalWithoutPausingTheLiveMount() throws Exception {
     try(Fixture f=new Fixture()) {
