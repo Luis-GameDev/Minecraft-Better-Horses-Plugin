@@ -61,6 +61,19 @@ import me.luisgamedev.betterhorses.utils.NeuteringPolicy;
 
 public class BetterHorsesAPI {
 
+    /** Creates one empty container, or null when the optional feature is disabled. */
+    public static @Nullable ItemStack createEmptyHorseItem() { return createEmptyHorseItem(null); }
+
+    /** Formats with the player's PlaceholderAPI context; call on their owning thread. */
+    public static @Nullable ItemStack createEmptyHorseItem(@Nullable Player player) {
+        return me.luisgamedev.betterhorses.utils.EmptyHorseItems.create(player);
+    }
+
+    /** Identifies an empty container independently of the current feature setting. */
+    public static boolean isEmptyHorseItem(@Nullable ItemStack item) {
+        return me.luisgamedev.betterhorses.utils.EmptyHorseItems.isEmpty(item);
+    }
+
     /** Refresh after a silent placeholder, permission, or player-state change. Safe from any thread. */
     public static void refreshShaders(Player player) {
         BetterHorses plugin = BetterHorses.getInstance();
@@ -193,6 +206,7 @@ public class BetterHorsesAPI {
     }
 
     public static @Nullable AbstractHorse toHorse(@Nonnull ItemStack item, @Nonnull Player player) {
+        if (me.luisgamedev.betterhorses.utils.EmptyHorseItems.hasEmptyMarker(item)) return null;
         requireOwnedThread(player, "toHorse");
         normalizeStoredStats(item, player);
         // Lore formatting can call PlaceholderAPI expansions that move the player.
@@ -209,7 +223,6 @@ public class BetterHorsesAPI {
         Double speed = data.get(BetterHorseKeys.SPEED, PersistentDataType.DOUBLE);
         Double jump = data.get(BetterHorseKeys.JUMP, PersistentDataType.DOUBLE);
         String gender = data.get(BetterHorseKeys.GENDER, PersistentDataType.STRING);
-        String ownerUUID = data.get(BetterHorseKeys.OWNER, PersistentDataType.STRING);
         String styleStr = data.get(BetterHorseKeys.STYLE, PersistentDataType.STRING);
         String colorStr = data.get(BetterHorseKeys.COLOR, PersistentDataType.STRING);
         String saddleStr = data.get(BetterHorseKeys.SADDLE, PersistentDataType.STRING);
@@ -311,12 +324,8 @@ public class BetterHorsesAPI {
         setAttribute(horse, AttributeResolver.horseJumpStrength(), jump);
         horse.setHealth(restoredHealth);
         horse.setTamed(true);
-        AnimalTamer restoredOwner = player;
-        if (ownerUUID != null) {
-            try { restoredOwner = Bukkit.getOfflinePlayer(UUID.fromString(ownerUUID)); }
-            catch (IllegalArgumentException ignored) { ownerUUID = null; }
-        }
-        horse.setOwner(restoredOwner);
+        // A horse item is transferable: its spawning player becomes its native owner.
+        horse.setOwner(player);
 
         PersistentDataContainer horseData = horse.getPersistentDataContainer();
         HorseSize.copy(data, horseData, BetterHorses.getInstance().getConfig());
@@ -343,7 +352,7 @@ public class BetterHorsesAPI {
         horseData.set(BetterHorseKeys.TRAINING_BRUSH_COOLDOWN, PersistentDataType.LONG, brushTrainingCooldown);
         horseData.set(BetterHorseKeys.TRAINING_FEED_COOLDOWN, PersistentDataType.LONG, feedTrainingCooldown);
 
-        horseData.set(BetterHorseKeys.OWNER, PersistentDataType.STRING, restoredOwner.getUniqueId().toString());
+        horseData.set(BetterHorseKeys.OWNER, PersistentDataType.STRING, player.getUniqueId().toString());
         horseData.set(BetterHorseKeys.GENDER, PersistentDataType.STRING, gender);
         horseData.set(BetterHorseKeys.MOUNT_TYPE, PersistentDataType.STRING, mountType.getEntityType().name());
         if (camelHusk) {
@@ -711,7 +720,7 @@ public class BetterHorsesAPI {
         ItemMeta meta = item.getItemMeta();
         if (meta == null) return HorseItemTextureData.empty();
         HorseItemTextureData pdcData = readTextureData(meta.getPersistentDataContainer());
-        Integer cmd = meta.hasCustomModelData() ? meta.getCustomModelData() : pdcData.getCustomModelData();
+        Integer cmd = meta.hasCustomModelData() ? Integer.valueOf(meta.getCustomModelData()) : pdcData.getCustomModelData();
         return new HorseItemTextureData(cmd, pdcData.getItemModel(), pdcData.getCitString(), pdcData.getModelString());
     }
 
@@ -1021,6 +1030,7 @@ public class BetterHorsesAPI {
     }
 
     public static boolean isHorseItem(ItemStack itemStack) {
+        if (me.luisgamedev.betterhorses.utils.EmptyHorseItems.hasEmptyMarker(itemStack)) return false;
         if (itemStack == null || !itemStack.hasItemMeta()) return false;
         PersistentDataContainer data = itemStack.getItemMeta().getPersistentDataContainer();
         return data.has(BetterHorseKeys.GENDER, PersistentDataType.STRING)

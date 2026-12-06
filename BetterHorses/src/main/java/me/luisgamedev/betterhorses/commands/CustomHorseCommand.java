@@ -6,6 +6,8 @@ import me.luisgamedev.betterhorses.api.BetterHorsesAPI;
 import me.luisgamedev.betterhorses.language.LanguageManager;
 import me.luisgamedev.betterhorses.utils.SupportedMountType;
 import me.luisgamedev.betterhorses.utils.HorseDataValidator;
+import me.luisgamedev.betterhorses.utils.EmptyHorseItems;
+import me.luisgamedev.betterhorses.utils.HorseItemTransaction;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -13,6 +15,7 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.ItemStack;
 
 import java.util.Arrays;
 import java.util.List;
@@ -40,8 +43,31 @@ public class CustomHorseCommand implements CommandExecutor {
             return true;
         }
 
+        if (args.length > 0 && args[0].equalsIgnoreCase("empty")
+                && EmptyHorseItems.isEnabled(plugin.getConfig())) {
+            if (args.length != 1) {
+                lang.send(player, "messages.empty-horse-item-usage");
+                return true;
+            }
+            ItemStack empty = BetterHorsesAPI.createEmptyHorseItem(player);
+            if (empty == null || !canCreateEmpty(plugin, player)) return true;
+            HorseItemTransaction.Delivery delivery = HorseItemTransaction.stage(plugin, player, empty);
+            if (delivery == null) {
+                if (HorseItemTransaction.ready(plugin, player)) lang.send(player, "messages.cant-create-empty-horse-item");
+                return true;
+            }
+            if (!canCreateEmpty(plugin, player)) {
+                delivery.rollback();
+                return true;
+            }
+            delivery.commit();
+            lang.send(player, "messages.empty-horse-item-created");
+            return true;
+        }
+
         if (args.length < 3) {
             lang.send(player, "messages.horsecreate-usage");
+            if (EmptyHorseItems.isEnabled(plugin.getConfig())) lang.send(player, "messages.empty-horse-item-usage");
             plugin.debugLog("HORSE_CREATE", "USAGE", false, "Player " + player.getName() + " provided too few arguments.");
             return true;
         }
@@ -111,6 +137,11 @@ public class CustomHorseCommand implements CommandExecutor {
             plugin.debugLog("HORSE_CREATE", "PARSE", false, "Invalid numeric argument from " + player.getName() + ": " + e.getMessage());
             return true;
         }
+    }
+
+    private static boolean canCreateEmpty(BetterHorses plugin, Player player) {
+        return HorseItemTransaction.ready(plugin, player) && player.hasPermission("betterhorses.create")
+                && EmptyHorseItems.isEnabled(plugin.getConfig());
     }
 
     /** A null placeholder occupies its optional position while using the omitted value's default. */
