@@ -7,6 +7,7 @@ import me.luisgamedev.betterhorses.api.events.BetterHorseSpawnEvent;
 import me.luisgamedev.betterhorses.language.LanguageManager;
 import me.luisgamedev.betterhorses.utils.SupportedMountType;
 import me.luisgamedev.betterhorses.utils.HorseItemTransaction;
+import me.luisgamedev.betterhorses.utils.EmptyHorseItems;
 import me.luisgamedev.betterhorses.utils.AutomaticMounting;
 import org.bukkit.Material;
 import org.bukkit.entity.AbstractHorse;
@@ -25,6 +26,7 @@ public class RespawnCommand {
         HorseItemTransaction transaction = HorseItemTransaction.capture(plugin, player);
         if (transaction == null) return true;
         ItemStack item = transaction.copy();
+        boolean emptyMode = EmptyHorseItems.isEnabled(plugin.getConfig());
         String configuredItem = BetterHorses.getInstance().getConfig().getString("settings.horse-item", "SADDLE");
 
         Material expectedMaterial = Material.getMaterial(configuredItem.toUpperCase());
@@ -82,11 +84,34 @@ public class RespawnCommand {
             HorseItemTransaction.removeTemporary(plugin, horse);
             return true;
         }
-        item.setAmount(hasStoredChest && item.getAmount() > 1 ? 0 : item.getAmount() - 1);
-        if (!transaction.replace(item)) {
+        if (emptyMode != EmptyHorseItems.isEnabled(plugin.getConfig())) {
             HorseItemTransaction.removeTemporary(plugin, horse);
             return true;
         }
+        if (emptyMode) {
+            ItemStack empty = EmptyHorseItems.empty(item, player);
+            HorseItemTransaction.Exchange exchange = empty == null ? null : transaction.exchange(empty, hasStoredChest);
+            if (exchange == null) {
+                HorseItemTransaction.removeTemporary(plugin, horse);
+                if (HorseItemTransaction.ready(plugin, player)) lang.send(player, "messages.empty-horse-item-cannot-exchange");
+                return true;
+            }
+            if (!exchange.matches() || !HorseItemTransaction.owned(horse) || !horse.isValid() || horse.isDead()
+                    || !EmptyHorseItems.isEnabled(plugin.getConfig()) || horse.getWorld() != player.getWorld()
+                    || !player.hasPermission("betterhorses.spawn.command") || !mountType.isEnabled(plugin.getConfig())) {
+                exchange.rollback();
+                HorseItemTransaction.removeTemporary(plugin, horse);
+                return true;
+            }
+            exchange.commit();
+        } else {
+            item.setAmount(hasStoredChest && item.getAmount() > 1 ? 0 : item.getAmount() - 1);
+            if (!transaction.replace(item)) {
+                HorseItemTransaction.removeTemporary(plugin, horse);
+                return true;
+            }
+        }
+
         AutomaticMounting.tryMount(player, horse);
         lang.sendFormatted(player, "messages.horse-respawned", "%mount%", mountName);
         plugin.debugLog("HORSE_RESPAWN", "COMPLETE", true, "Spawned " + mountName + ".");

@@ -86,3 +86,15 @@ if (horse != null) {
 ```
 
 `getBetterHorse` returns a nullable direct wrapper. Creation has 12- and 13-argument overloads, with the last overload adding texture data. Synchronous entity/inventory operations require their owning thread on Folia. For custom spawns, use the cancellation-returning dispatcher and roll back before consuming the source when cancelled. Unified neuter events require item/entity target guards; trample events expose damage, knockback and cooldown overrides. The [API reference](https://github.com/Luis-GameDev/Minecraft-Better-Horses-Plugin/wiki/API) covers these contracts and shader refresh methods.
+
+## Optional empty horse items
+
+Set `empty-horse-items.enabled: true` to require a reusable empty container for capturing mounts. The feature is disabled by default, preserving the existing capture and spawn behavior.
+
+With it enabled, `/horsecreate empty` gives one empty item to a player with `betterhorses.create`. A configurable shaped recipe is under `empty-horse-items.recipe`; the item uses the existing `settings.horse-item` material and texture settings. Names, lore, and feedback are configurable in `language.yml` and use the normal Adventure/PlaceholderAPI formatting pipeline.
+
+Hold an empty item in the main hand when using `/horse despawn` or automatic sneak capture, or right-click a tamed mount with it. Right-click capture requires `betterhorses.despawn` and permits another player's mount only when `settings.restrict-mounting-to-owner` is false. Capturing fills that held container; spawning a filled item returns one empty container to the hand. Stack remainders go to inventory or a dropped item; a cancelled exchange preserves the source. Existing stored chest-stack safeguards still apply.
+
+`empty-horse-items.drop-on-death` defaults to true and drops one empty item when an enabled supported mount dies. Set it to false to disable that drop. Reload with `/horse reload` after changing settings or the recipe.
+
+Plugins can call `BetterHorsesAPI.createEmptyHorseItem()` or `createEmptyHorseItem(player)` and identify containers with `isEmptyHorseItem(item)`. Creation returns null while the feature is disabled. Pass a player on their owning thread when player-specific PlaceholderAPI text is needed; the no-player overload is appropriate for global recipe/death output.

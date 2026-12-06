@@ -43,6 +43,57 @@ public final class HorseItemTransaction {
         return true;
     }
 
+    /** Exchange one held unit, staging the rest before changing the source slot. */
+    public Exchange exchange(ItemStack replacement, boolean consumeEntireStack) {
+        if (replacement == null || expected.getAmount() < 1 || !matches()) return null;
+        ItemStack staged = replacement.clone();
+        staged.setAmount(1);
+        Delivery remainder = null;
+        if (!consumeEntireStack && expected.getAmount() > 1) {
+            ItemStack rest = expected.clone();
+            rest.setAmount(expected.getAmount() - 1);
+            remainder = stage(plugin, player, rest);
+            if (remainder == null) return null;
+        }
+        Exchange exchange = new Exchange(staged, remainder);
+        try {
+            if (!replace(staged)) { exchange.rollback(); return null; }
+            return exchange;
+        } catch (RuntimeException failure) {
+            exchange.rollback();
+            throw failure;
+        }
+    }
+
+    public final class Exchange {
+        private final ItemStack staged;
+        private final Delivery remainder;
+        private boolean finished;
+
+        private Exchange(ItemStack staged, Delivery remainder) { this.staged = staged; this.remainder = remainder; }
+
+        public boolean matches() {
+            return ready(plugin, player) && player.getWorld() == world
+                    && player.getInventory().getHeldItemSlot() == slot
+                    && staged.equals(player.getInventory().getItem(slot));
+        }
+
+        public void commit() { if (!finished) { finished = true; if (remainder != null) remainder.commit(); } }
+
+        public void rollback() {
+            if (finished) return;
+            finished = true;
+            Runnable restore = () -> {
+                if (owned(player) && staged.equals(player.getInventory().getItem(slot))) {
+                    player.getInventory().setItem(slot, expected.clone());
+                }
+            };
+            if (owned(player)) restore.run();
+            else if (plugin.isEnabled()) plugin.scheduler().entity(player, 1L, ignored -> restore.run(), () -> { });
+            if (remainder != null) remainder.rollback();
+        }
+    }
+
     public static boolean ready(BetterHorses plugin, Player player) {
         return plugin.isEnabled() && owned(player) && player.isOnline() && !player.isDead()
                 && WorldAccessPolicy.isEnabled(player.getWorld());
@@ -106,8 +157,12 @@ public final class HorseItemTransaction {
 
         public void rollback() {
             if (dropped != null) removeTemporary(plugin, dropped);
-            else if (owned(player) && staged.equals(player.getInventory().getItem(slot))) {
-                player.getInventory().setItem(slot, null);
+            else {
+                Runnable restore = () -> {
+                    if (owned(player) && staged.equals(player.getInventory().getItem(slot))) player.getInventory().setItem(slot, null);
+                };
+                if (owned(player)) restore.run();
+                else if (plugin.isEnabled()) plugin.scheduler().entity(player, 1L, ignored -> restore.run(), () -> { });
             }
         }
     }
