@@ -447,3 +447,20 @@ training:
         GOLDEN_CARROT: 3.0
         GOLDEN_APPLE: 5.0
         ENCHANTED_GOLDEN_APPLE: 8.0
+
+# Optional reusable horse containers. Disabled preserves the original item behavior.
+empty-horse-items:
+  enabled: false
+  # Drop one empty container when an enabled supported mount dies.
+  drop-on-death: true
+  # Uses settings.horse-item and settings.texture for the result's appearance.
+  recipe:
+    enabled: true
+    result-amount: 1
+    shape:
+      - " L "
+      - "LSL"
+      - " L "
+    ingredients:
+      L: LEATHER
+      S: SADDLE

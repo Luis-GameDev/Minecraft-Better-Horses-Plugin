@@ -57,10 +57,12 @@ public class BetterHorses extends JavaPlugin {
     private HorseGrowthManager growthManager;
     private PostProcessingManager postProcessingManager;
     private HorseInspectionManager horseInspectionManager;
+    private EmptyHorseItemListener emptyHorseItemListener;
 
 
     @Override
     public void onDisable() {
+        cleanupOnDisable("empty horse items", () -> { if (emptyHorseItemListener != null) emptyHorseItemListener.shutdown(); });
         cleanupOnDisable("inspection", () -> { if (horseInspectionManager != null) horseInspectionManager.shutdown(); });
         cleanupOnDisable("postprocessing", () -> { if (postProcessingManager != null) postProcessingManager.shutdown(); });
         cleanupOnDisable("traits", me.luisgamedev.betterhorses.traits.TraitRegistry::shutdown);
@@ -103,6 +105,8 @@ public class BetterHorses extends JavaPlugin {
         }
         getCommand("horsecreate").setExecutor(new CustomHorseCommand());
         getCommand("horsecreate").setTabCompleter(new HorseCreateTabCompleter());
+        emptyHorseItemListener = new EmptyHorseItemListener(this);
+        emptyHorseItemListener.start();
 
         growthManager = new HorseGrowthManager(this);
         growthManager.start();
@@ -154,6 +158,7 @@ public class BetterHorses extends JavaPlugin {
         WorldAccessPolicy.reload(this);
         listenerRegistrationManager.synchronize();
         languageManager.reload();
+        if (emptyHorseItemListener != null) emptyHorseItemListener.reload();
         if (postProcessingManager != null) postProcessingManager.reload();
         if (horseCommandExecutor != null) horseCommandExecutor.synchronizeSubcommands();
         updateHorseCommandUsage();
