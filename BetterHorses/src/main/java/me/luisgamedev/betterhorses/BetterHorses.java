@@ -12,6 +12,7 @@ import me.luisgamedev.betterhorses.language.LanguageManager;
 import me.luisgamedev.betterhorses.listeners.HorseMountListener;
 import me.luisgamedev.betterhorses.listeners.*;
 import me.luisgamedev.betterhorses.scheduler.BetterHorsesScheduler;
+import me.luisgamedev.betterhorses.tasks.TraitParticleTask;
 import me.luisgamedev.betterhorses.shaders.PostProcessingManager;
 import me.luisgamedev.betterhorses.shaders.ShaderConfiguration;
 import me.luisgamedev.betterhorses.utils.WorldAccessPolicy;
@@ -55,6 +56,7 @@ public class BetterHorses extends JavaPlugin {
     private HorseCommand horseCommandExecutor;
     private BetterHorsesScheduler scheduler;
     private HorseGrowthManager growthManager;
+    private TraitParticleTask traitParticleTask;
     private PostProcessingManager postProcessingManager;
     private HorseInspectionManager horseInspectionManager;
     private EmptyHorseItemListener emptyHorseItemListener;
@@ -62,6 +64,7 @@ public class BetterHorses extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        cleanupOnDisable("trait particles", () -> { if (traitParticleTask != null) traitParticleTask.shutdown(); });
         cleanupOnDisable("empty horse items", () -> { if (emptyHorseItemListener != null) emptyHorseItemListener.shutdown(); });
         cleanupOnDisable("inspection", () -> { if (horseInspectionManager != null) horseInspectionManager.shutdown(); });
         cleanupOnDisable("postprocessing", () -> { if (postProcessingManager != null) postProcessingManager.shutdown(); });
@@ -110,6 +113,8 @@ public class BetterHorses extends JavaPlugin {
 
         growthManager = new HorseGrowthManager(this);
         growthManager.start();
+        traitParticleTask = new TraitParticleTask(this);
+        traitParticleTask.start();
         postProcessingManager = new PostProcessingManager(this);
         postProcessingManager.start();
         debugLog("PLUGIN", "ENABLE_COMPLETE", true, "BetterHorses plugin enabled successfully.");
@@ -128,6 +133,8 @@ public class BetterHorses extends JavaPlugin {
     }
 
     public BetterHorsesScheduler scheduler() { return scheduler; }
+
+    public TraitParticleTask getTraitParticleTask() { return traitParticleTask; }
 
     public HorseInspectionManager getHorseInspectionManager() { return horseInspectionManager; }
 
@@ -156,6 +163,7 @@ public class BetterHorses extends JavaPlugin {
         updateYamlWithMissingSections("language.yml", true);
         reloadConfig();
         WorldAccessPolicy.reload(this);
+        if (traitParticleTask != null) traitParticleTask.reload();
         listenerRegistrationManager.synchronize();
         languageManager.reload();
         if (emptyHorseItemListener != null) emptyHorseItemListener.reload();

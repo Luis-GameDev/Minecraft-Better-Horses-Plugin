@@ -105,8 +105,16 @@ public final class HorseItemTransaction {
     /** Rollback can follow a temporary entity after a callback transfers it to another region. */
     public static void removeTemporary(BetterHorses plugin, Entity entity) {
         if (entity == null) return;
-        if (owned(entity)) entity.remove();
-        else if (plugin.isEnabled()) { plugin.scheduler().entity(entity, 1L, ignored -> entity.remove(), () -> { }); }
+        if (owned(entity)) removeOwnedTemporary(plugin, entity);
+        else if (plugin.isEnabled()) {
+            plugin.scheduler().entity(entity, 1L, ignored -> removeOwnedTemporary(plugin, entity), () -> { });
+        }
+    }
+
+    private static void removeOwnedTemporary(BetterHorses plugin, Entity entity) {
+        entity.remove();
+        if (entity instanceof org.bukkit.entity.AbstractHorse horse && !horse.isValid()
+                && plugin.getTraitParticleTask() != null) plugin.getTraitParticleTask().forget(horse);
     }
 
     /** Stage delivery before source removal, so a cancelled item spawn leaves the mount intact. */

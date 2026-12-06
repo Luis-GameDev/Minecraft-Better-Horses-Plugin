@@ -400,6 +400,9 @@ public class BetterHorsesAPI {
         // Restore gameplay bonuses only after genetic stats, training, and current HP are loaded.
         // Recalculation preserves the stored health fraction and replaces its own modifiers.
         TrainingManager.recalculateAndApplyBonuses(horse);
+        if (BetterHorses.getInstance().getTraitParticleTask() != null) {
+            BetterHorses.getInstance().getTraitParticleTask().reconcile(horse);
+        }
         return horse;
         } catch (RuntimeException exception) {
             BetterHorses.getInstance().getLogger().warning("Could not restore mount: " + exception.getMessage());
