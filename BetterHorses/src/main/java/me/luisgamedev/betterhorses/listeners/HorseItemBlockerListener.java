@@ -1,6 +1,14 @@
 package me.luisgamedev.betterhorses.listeners;
 
 import me.luisgamedev.betterhorses.BetterHorses;
+import me.luisgamedev.betterhorses.api.BetterHorsesAPI;
+import me.luisgamedev.betterhorses.commands.DespawnCommand;
+import me.luisgamedev.betterhorses.utils.EmptyHorseItems;
+import me.luisgamedev.betterhorses.utils.HorseItemTransaction;
+import org.bukkit.entity.AbstractHorse;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.event.inventory.CraftItemEvent;
+import org.bukkit.event.inventory.PrepareItemCraftEvent;
 import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Camel;
 import org.bukkit.entity.Donkey;
@@ -44,7 +52,7 @@ public class HorseItemBlockerListener implements Listener {
         ItemMeta meta = item.getItemMeta();
         if (meta == null) return false;
         PersistentDataContainer c = meta.getPersistentDataContainer();
-        return c.has(healthKey, PersistentDataType.DOUBLE);
+        return c.has(healthKey, PersistentDataType.DOUBLE) || EmptyHorseItems.hasEmptyMarker(item);
     }
 
     private boolean isMountEntity(Object e) {
@@ -140,6 +148,9 @@ public class HorseItemBlockerListener implements Listener {
         if (!isMountEntity(event.getRightClicked())) return;
 
         Player p = event.getPlayer();
+        if (event.getHand() == EquipmentSlot.HAND && event.getRightClicked() instanceof AbstractHorse
+                && EmptyHorseItems.isEnabled(BetterHorses.getInstance().getConfig())
+                && BetterHorsesAPI.isEmptyHorseItem(p.getInventory().getItemInMainHand())) return;
         ItemStack main = p.getInventory().getItemInMainHand();
         ItemStack off = p.getInventory().getItemInOffHand();
 
@@ -147,4 +158,40 @@ public class HorseItemBlockerListener implements Listener {
             event.setCancelled(true);
         }
     }
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onCaptureEmpty(PlayerInteractEntityEvent event) {
+        if (event.isCancelled()) return;
+        BetterHorses plugin = BetterHorses.getInstance();
+        if (event.getHand() != EquipmentSlot.HAND || !EmptyHorseItems.isEnabled(plugin.getConfig())
+                || !(event.getRightClicked() instanceof AbstractHorse horse)) return;
+        Player player = event.getPlayer();
+        if (!HorseItemTransaction.ready(plugin, player) || !HorseItemTransaction.owned(horse)
+                || !BetterHorsesAPI.isEmptyHorseItem(player.getInventory().getItemInMainHand())) return;
+        event.setCancelled(true);
+        if (!player.hasPermission("betterhorses.despawn")) {
+            plugin.getLang().sendFormatted(player, "messages.insufficient-permission", "%command%", "/horse despawn");
+            return;
+        }
+        DespawnCommand.captureHorseToItem(player, horse);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onPrepareCraft(PrepareItemCraftEvent event) {
+        if (!(event.getView().getPlayer() instanceof Player player) || !HorseItemTransaction.owned(player)) return;
+        for (ItemStack item : event.getInventory().getMatrix()) if (isHorseItem(item)) {
+            event.getInventory().setResult(null);
+            return;
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onCraft(CraftItemEvent event) {
+        if (!(event.getWhoClicked() instanceof Player player)) return;
+        if (!HorseItemTransaction.owned(player)) { event.setCancelled(true); return; }
+        for (ItemStack item : event.getInventory().getMatrix()) if (isHorseItem(item)) {
+            event.setCancelled(true);
+            return;
+        }
+    }
+
 }

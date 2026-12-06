@@ -5,6 +5,7 @@ import me.luisgamedev.betterhorses.api.BetterHorseKeys;
 import me.luisgamedev.betterhorses.api.BetterHorsesAPI;
 import me.luisgamedev.betterhorses.language.LanguageManager;
 import me.luisgamedev.betterhorses.utils.HorseItemTransaction;
+import me.luisgamedev.betterhorses.utils.EmptyHorseItems;
 import me.luisgamedev.betterhorses.utils.SupportedMountType;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -24,6 +25,31 @@ public class DespawnCommand {
             lang.send(player, "messages.invalid-vehicle");
             return true;
         }
+        return capture(player, horse, true);
+    }
+
+    /** Called by the protected empty-item right-click interaction. */
+    public static boolean captureHorseToItem(Player player, AbstractHorse horse) {
+        BetterHorses plugin = BetterHorses.getInstance();
+        if (!HorseItemTransaction.ready(plugin, player) || !HorseItemTransaction.owned(horse)
+                || !EmptyHorseItems.isEnabled(plugin.getConfig())) return true;
+        if (!horse.isTamed()) {
+            plugin.getLang().send(player, "messages.empty-horse-item-untamed");
+            return true;
+        }
+        return capture(player, horse, false);
+    }
+
+    private static boolean capture(Player player, AbstractHorse horse, boolean mounted) {
+        BetterHorses plugin = BetterHorses.getInstance();
+        LanguageManager lang = plugin.getLang();
+        boolean emptyMode = EmptyHorseItems.isEnabled(plugin.getConfig());
+        HorseItemTransaction transaction = emptyMode ? HorseItemTransaction.capture(plugin, player) : null;
+        ItemStack empty = transaction == null ? null : transaction.copy();
+        if (emptyMode && !BetterHorsesAPI.isEmptyHorseItem(empty)) {
+            lang.send(player, "messages.empty-horse-item-required");
+            return true;
+        }
         SupportedMountType mountType = SupportedMountType.fromEntity(horse)
                 .filter(type -> type.isEnabled(plugin.getConfig())).orElse(null);
         if (mountType == null) {
@@ -31,7 +57,7 @@ public class DespawnCommand {
             return true;
         }
         String mountName = mountType.getDisplayNameTemplate(lang);
-        if (!current(plugin, player, horse, mountType)) return true;
+        if (!current(plugin, player, horse, mountType, mounted, emptyMode)) return true;
         if (!ownerAllowed(plugin, player, horse)) {
             lang.sendFormatted(player, "messages.not-horse-owner", "%mount%", mountName);
             return true;
@@ -42,7 +68,7 @@ public class DespawnCommand {
         }
 
         ItemStack item = BetterHorsesAPI.toItem(horse, player);
-        if (!current(plugin, player, horse, mountType)) return true;
+        if (!current(plugin, player, horse, mountType, mounted, emptyMode)) return true;
         if (item == null) {
             lang.send(player, "messages.cant-despawn");
             return true;
@@ -50,34 +76,42 @@ public class DespawnCommand {
         boolean wasLeashed = horse.isLeashed();
         Location location = horse.getLocation().clone();
         if (BetterHorsesAPI.callDespawnEvent(horse, item)) return true;
-        if (!current(plugin, player, horse, mountType) || !ownerAllowed(plugin, player, horse)
+        if (!current(plugin, player, horse, mountType, mounted, emptyMode) || !ownerAllowed(plugin, player, horse)
                 || !chestAllowed(plugin, horse) || !BetterHorsesAPI.isHorseItem(item)) return true;
 
-        // ItemSpawnEvent is cancellable. Confirm delivery before removing the only live source.
-        HorseItemTransaction.Delivery delivery = HorseItemTransaction.stage(plugin, player, item);
-        if (delivery == null) {
+        HorseItemTransaction.Exchange exchange = null;
+        HorseItemTransaction.Delivery delivery = null;
+        if (emptyMode) {
+            ItemStack filled = EmptyHorseItems.fill(empty, item);
+            if (filled != null) exchange = transaction.exchange(filled, false);
+        } else delivery = HorseItemTransaction.stage(plugin, player, item);
+        if (emptyMode ? exchange == null : delivery == null) {
             if (HorseItemTransaction.ready(plugin, player)) lang.send(player, "messages.cant-despawn");
             return true;
         }
-        if (!current(plugin, player, horse, mountType) || !ownerAllowed(plugin, player, horse)
-                || !chestAllowed(plugin, horse)) {
-            delivery.rollback();
+        if (!current(plugin, player, horse, mountType, mounted, emptyMode) || !ownerAllowed(plugin, player, horse)
+                || !chestAllowed(plugin, horse) || (exchange != null && !exchange.matches())) {
+            if (exchange != null) exchange.rollback();
+            if (delivery != null) delivery.rollback();
             return true;
         }
         try {
             horse.remove();
         } catch (RuntimeException failure) {
-            delivery.rollback();
+            if (exchange != null) exchange.rollback();
+            if (delivery != null) delivery.rollback();
             throw failure;
         }
         if (HorseItemTransaction.owned(horse) && horse.isValid()) {
-            delivery.rollback();
+            if (exchange != null) exchange.rollback();
+            if (delivery != null) delivery.rollback();
             if (HorseItemTransaction.ready(plugin, player)) lang.send(player, "messages.cant-despawn");
             return true;
         }
         if (plugin.getHorseGrowthManager() != null) plugin.getHorseGrowthManager().forget(horse);
         if (plugin.getTraitParticleTask() != null) plugin.getTraitParticleTask().forget(horse);
-        delivery.commit();
+        if (exchange != null) exchange.commit();
+        if (delivery != null) delivery.commit();
         if (wasLeashed && HorseItemTransaction.owned(location)) {
             location.getWorld().dropItemNaturally(location, new ItemStack(Material.LEAD));
         }
@@ -88,15 +122,20 @@ public class DespawnCommand {
         return true;
     }
 
-    private static boolean current(BetterHorses plugin, Player player, AbstractHorse horse, SupportedMountType type) {
+    private static boolean current(BetterHorses plugin, Player player, AbstractHorse horse, SupportedMountType type, boolean mounted, boolean emptyMode) {
         return HorseItemTransaction.ready(plugin, player) && HorseItemTransaction.owned(horse)
-                && horse.isValid() && !horse.isDead() && player.getVehicle() == horse
+                && horse.isValid() && !horse.isDead() && (!mounted || player.getVehicle() == horse)
+                && (mounted || horse.isTamed())
+                && emptyMode == EmptyHorseItems.isEnabled(plugin.getConfig())
                 && player.getWorld() == horse.getWorld() && player.hasPermission("betterhorses.despawn")
                 && type.isEnabled(plugin.getConfig());
     }
 
     private static boolean ownerAllowed(BetterHorses plugin, Player player, AbstractHorse horse) {
         if (!plugin.getConfig().getBoolean("settings.restrict-mounting-to-owner", false)) return true;
+        if (EmptyHorseItems.isEnabled(plugin.getConfig())) {
+            return horse.getOwner() != null && horse.getOwner().getUniqueId().equals(player.getUniqueId());
+        }
         String owner = horse.getPersistentDataContainer().get(BetterHorseKeys.OWNER, PersistentDataType.STRING);
         if (owner == null || owner.isBlank()) {
             AnimalTamer nativeOwner = horse.getOwner();

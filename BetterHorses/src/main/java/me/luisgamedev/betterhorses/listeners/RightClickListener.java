@@ -8,6 +8,7 @@ import me.luisgamedev.betterhorses.language.LanguageManager;
 import me.luisgamedev.betterhorses.training.TrainingManager;
 import me.luisgamedev.betterhorses.utils.PermissionUtils;
 import me.luisgamedev.betterhorses.utils.HorseItemTransaction;
+import me.luisgamedev.betterhorses.utils.EmptyHorseItems;
 import me.luisgamedev.betterhorses.utils.AutomaticMounting;
 import me.luisgamedev.betterhorses.utils.SupportedMountType;
 import org.bukkit.Material;
@@ -40,6 +41,7 @@ public class RightClickListener implements Listener {
         HorseItemTransaction transaction = HorseItemTransaction.capture(plugin, player);
         if (transaction == null) return;
         ItemStack item = transaction.copy();
+        boolean emptyMode = EmptyHorseItems.isEnabled(plugin.getConfig());
         if (item == null || item.getType() == Material.AIR) return;
         LanguageManager lang = BetterHorses.getInstance().getLang();
         FileConfiguration config = BetterHorses.getInstance().getConfig();
@@ -108,11 +110,33 @@ public class RightClickListener implements Listener {
             TrainingManager.recalculateAndApplyBonuses(horse);
         }
 
-        item.setAmount(hasStoredChest && item.getAmount() > 1 ? 0 : item.getAmount() - 1);
-
-        if (!transaction.replace(item)) {
+        if (emptyMode != EmptyHorseItems.isEnabled(plugin.getConfig())) {
             HorseItemTransaction.removeTemporary(plugin, horse);
             return;
+        }
+        if (emptyMode) {
+            ItemStack empty = EmptyHorseItems.empty(item, player);
+            HorseItemTransaction.Exchange exchange = empty == null ? null : transaction.exchange(empty, hasStoredChest);
+            if (exchange == null) {
+                HorseItemTransaction.removeTemporary(plugin, horse);
+                if (HorseItemTransaction.ready(plugin, player)) lang.send(player, "messages.empty-horse-item-cannot-exchange");
+                return;
+            }
+            if (!exchange.matches() || !HorseItemTransaction.owned(horse) || !horse.isValid() || horse.isDead()
+                    || !EmptyHorseItems.isEnabled(plugin.getConfig()) || horse.getWorld() != player.getWorld()
+                    || !player.hasPermission(PermissionUtils.SPAWN_RIGHT_CLICK) || !mountType.isEnabled(plugin.getConfig())
+                    || !plugin.getConfig().getBoolean("settings.allow-rightclick-spawn", true) || event.useItemInHand() == Event.Result.DENY) {
+                exchange.rollback();
+                HorseItemTransaction.removeTemporary(plugin, horse);
+                return;
+            }
+            exchange.commit();
+        } else {
+            item.setAmount(hasStoredChest && item.getAmount() > 1 ? 0 : item.getAmount() - 1);
+            if (!transaction.replace(item)) {
+                HorseItemTransaction.removeTemporary(plugin, horse);
+                return;
+            }
         }
 
         AutomaticMounting.tryMount(player, horse);

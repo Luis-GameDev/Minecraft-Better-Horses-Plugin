@@ -57,10 +57,12 @@ public class BetterHorses extends JavaPlugin {
     private HorseInspectionManager horseInspectionManager;
     private HorseGrowthManager horseGrowthManager;
     private TraitParticleTask traitParticleTask;
+    private EmptyHorseItemListener emptyHorseItemListener;
 
 
     @Override
     public void onDisable() {
+        cleanupOnDisable("empty horse items", () -> { if (emptyHorseItemListener != null) emptyHorseItemListener.shutdown(); });
         cleanupOnDisable("trait particles", () -> { if (traitParticleTask != null) traitParticleTask.shutdown(); });
         cleanupOnDisable("growth", () -> { if (horseGrowthManager != null) horseGrowthManager.shutdown(); });
         cleanupOnDisable("inspection", () -> { if (horseInspectionManager != null) horseInspectionManager.shutdown(); });
@@ -101,6 +103,8 @@ public class BetterHorses extends JavaPlugin {
         }
         getCommand("horsecreate").setExecutor(new CustomHorseCommand());
         getCommand("horsecreate").setTabCompleter(new HorseCreateTabCompleter());
+        emptyHorseItemListener = new EmptyHorseItemListener(this);
+        emptyHorseItemListener.start();
 
         horseGrowthManager = new HorseGrowthManager(this);
         horseGrowthManager.start();
@@ -162,6 +166,7 @@ public class BetterHorses extends JavaPlugin {
         if (traitParticleTask != null) traitParticleTask.reload();
         listenerRegistrationManager.synchronize();
         languageManager.reload();
+        if (emptyHorseItemListener != null) emptyHorseItemListener.reload();
         if (postProcessingManager != null) postProcessingManager.reload();
         if (horseCommandExecutor != null) horseCommandExecutor.synchronizeSubcommands();
         updateHorseCommandUsage();

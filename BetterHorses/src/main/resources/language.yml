@@ -1,6 +1,17 @@
 prefix: "&7[&6BetterHorses&7] "
 
 messages:
+  empty-horse-item-name: "<gold>Empty Horse Item</gold>"
+  empty-horse-item-lore:
+    - "<gray>Use on a tamed mount to capture it.</gray>"
+    - "<gray>Spawning the mount empties this item again.</gray>"
+  empty-horse-item-required: "You must hold an empty horse item in your main hand."
+  empty-horse-item-created: "An empty horse item has been given to you."
+  empty-horse-item-disabled: "Empty horse items are disabled."
+  empty-horse-item-usage: "Usage: /horsecreate empty"
+  empty-horse-item-cannot-exchange: "Could not exchange the horse item. Make room in your inventory and try again."
+  cant-create-empty-horse-item: "Could not give you an empty horse item."
+  empty-horse-item-untamed: "Only tamed mounts can be captured with an empty horse item."
   horse: "Horse"
   camel: "Camel"
   llama: "Llama"
