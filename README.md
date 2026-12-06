@@ -23,6 +23,7 @@ Visible growth/random size needs `SCALE`, which Minecraft 1.20.4 does not expose
 - Growth schedules only loaded mounts below stage 10. Partial progress is saved across chunk unloading, item storage and restarts. `horse-growth-settings.grow-while-unloaded` and `horse-growth-settings.grow-while-despawned` both default to `false`; enabling either counts that absence when the mount returns, without loading chunks or scanning stored items. Riding pauses also retain partial progress.
 - Hidden individual sizes default to ±10%, persist on horse and item, apply after growth, and are freshly rolled for offspring rather than inherited.
 - Eleven configurable traits cover fire resistance/trails, slow falling, speed boosts, ice, knockback, invisibility, jump abilities, curse retaliation and undead transformation.
+- Ambient trait particles track only loaded mounts with an enabled indicator trait. The particle task stops when none qualify, and ordinary particle ticks never scan all horses.
 - Optional block speed effects, trample hits, rider buffs, particle/cooldown displays, item textures/lore layouts, MiniMessage and PlaceholderAPI integration.
 - World blacklist/whitelist and per-action permissions. Ownership restriction is **disabled by default**; enable `settings.restrict-mounting-to-owner` to enforce ownership for riding and despawning. `betterhorses.bypass` exempts riding; live shears neutering also accepts it.
 - Private empty-hand inspection and optional live shears neutering are available in both Standard and Folia.
@@ -68,6 +69,8 @@ All six optional arguments accept case-insensitive `null`, keeping their positio
 Edit `plugins/BetterHorses/config.yml` and `language.yml`, then `/horse reload`. See the complete [config reference](https://github.com/Luis-GameDev/Minecraft-Better-Horses-Plugin/wiki/config.yml), [language reference](https://github.com/Luis-GameDev/Minecraft-Better-Horses-Plugin/wiki/language.yml), [training](https://github.com/Luis-GameDev/Minecraft-Better-Horses-Plugin/wiki/training), [growth](https://github.com/Luis-GameDev/Minecraft-Better-Horses-Plugin/wiki/Growth), and [shader guide](https://github.com/Luis-GameDev/Minecraft-Better-Horses-Plugin/wiki/postprocessing‐shaders). The obsolete `sand-slowness` setting is replaced by `settings.block-speed-effects`.
 
 Changing either absence setting applies its current value when a mount returns. Existing timers are migrated once using their previous elapsed-time behavior because older versions did not record unloaded periods; subsequent growth uses the new settings.
+
+Use `BetterHorse.setTrait(...)` for live trait changes so particle tracking updates immediately.
 
 ```java
 ItemStack item = BetterHorsesAPI.createHorseItem(

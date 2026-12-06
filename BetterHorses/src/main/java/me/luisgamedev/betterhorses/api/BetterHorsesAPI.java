@@ -402,6 +402,9 @@ public class BetterHorsesAPI {
         if (BetterHorses.getInstance().getHorseGrowthManager() != null) {
             BetterHorses.getInstance().getHorseGrowthManager().reconcile(horse);
         }
+        if (BetterHorses.getInstance().getTraitParticleTask() != null) {
+            BetterHorses.getInstance().getTraitParticleTask().reconcile(horse);
+        }
         return horse;
         } catch (RuntimeException exception) {
             BetterHorses.getInstance().getLogger().warning("Could not restore mount: " + exception.getMessage());
