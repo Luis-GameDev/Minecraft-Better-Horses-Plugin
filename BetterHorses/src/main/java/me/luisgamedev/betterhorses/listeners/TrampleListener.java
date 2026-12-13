@@ -3,6 +3,7 @@ package me.luisgamedev.betterhorses.listeners;
 import me.luisgamedev.betterhorses.utils.WorldAccessPolicy;
 
 import me.luisgamedev.betterhorses.BetterHorses;
+import me.luisgamedev.betterhorses.api.events.HorseTrampleEvent;
 import me.luisgamedev.betterhorses.utils.PermissionUtils;
 import me.luisgamedev.betterhorses.utils.SupportedMountType;
 import org.bukkit.Bukkit;
@@ -18,10 +19,17 @@ import org.bukkit.entity.Player;
 import org.bukkit.entity.Projectile;
 import org.bukkit.entity.Vehicle;
 import org.bukkit.event.Listener;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.Vector;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -30,6 +38,7 @@ import java.util.UUID;
 public class TrampleListener implements Listener, ListenerLifecycle {
 
     private final BetterHorses plugin;
+    private final ThreadLocal<DamageAttempt> pendingDamage = new ThreadLocal<>();
     private final Map<UUID, Location> previousHorseLocations = new HashMap<>();
     private final Map<UUID, Long> targetCooldowns = new HashMap<>();
     private long currentTick = 0L;
@@ -63,12 +72,15 @@ public class TrampleListener implements Listener, ListenerLifecycle {
     private void tickTrample() {
         FileConfiguration config = plugin.getConfig();
         if (!config.getBoolean("trample.enabled", true)) {
+            previousHorseLocations.clear();
+            targetCooldowns.clear();
             return;
         }
 
         currentTick++;
         cleanupCooldowns(currentTick);
 
+        Set<UUID> activeHorses = new HashSet<>();
         for (Player rider : Bukkit.getOnlinePlayers()) {
             if (!WorldAccessPolicy.isEnabled(rider.getWorld())) continue;
             if (!(rider.getVehicle() instanceof AbstractHorse horse)) {
@@ -82,6 +94,7 @@ public class TrampleListener implements Listener, ListenerLifecycle {
                 continue;
             }
 
+            activeHorses.add(horse.getUniqueId());
             Location currentLocation = horse.getLocation();
             Location previousLocation = previousHorseLocations.put(horse.getUniqueId(), currentLocation.clone());
             if (previousLocation == null || previousLocation.getWorld() != currentLocation.getWorld()) {
@@ -100,6 +113,7 @@ public class TrampleListener implements Listener, ListenerLifecycle {
 
             trampleNearbyTargets(rider, horse, currentLocation, config, currentTick);
         }
+        previousHorseLocations.keySet().retainAll(activeHorses);
     }
 
     private boolean isTrampleEnabled(FileConfiguration config, SupportedMountType mountType) {
@@ -132,7 +146,7 @@ public class TrampleListener implements Listener, ListenerLifecycle {
             }
 
             LivingEntity target = (LivingEntity) entity;
-            applyTrample(rider, horseLocation, target, config, currentTick);
+            applyTrample(rider, horse, horseLocation, target, config, currentTick);
         }
     }
 
@@ -171,25 +185,92 @@ public class TrampleListener implements Listener, ListenerLifecycle {
         return dot >= minimumDot;
     }
 
-    private void applyTrample(Player rider, Location horseLocation, LivingEntity target, FileConfiguration config, long currentTick) {
-        double damage = Math.max(0.0, config.getDouble("trample.damage", 4.0));
-        double knockbackStrength = Math.max(0.0, config.getDouble("trample.knockback", 1.2));
-
-        int cooldownTicks = Math.max(0, config.getInt("trample.cooldown-ticks", 20));
-        targetCooldowns.put(target.getUniqueId(), currentTick + cooldownTicks);
-
-        if (damage > 0.0) {
-            target.damage(damage, rider);
-        }
-
-        if (knockbackStrength > 0.0) {
-            Vector knockback = target.getLocation().toVector().subtract(horseLocation.toVector());
+    private void applyTrample(Player rider, AbstractHorse horse, Location horseLocation, LivingEntity target,
+                              FileConfiguration config, long currentTick) {
+        if (!canApply(rider, horse, target, config) || isOnCooldown(target, currentTick)) return;
+        double damage = nonNegative(config.getDouble("trample.damage", 4.0));
+        double strength = nonNegative(config.getDouble("trample.knockback", 1.2));
+        Vector knockback = new Vector();
+        if (strength > 0.0) {
+            knockback = target.getLocation().toVector().subtract(horseLocation.toVector());
             if (knockback.lengthSquared() > 0.0) {
-                knockback.normalize().multiply(knockbackStrength);
+                knockback.normalize().multiply(strength);
                 knockback.setY(Math.max(0.2, knockback.getY() + 0.2));
-                target.setVelocity(knockback);
             }
         }
+
+        HorseTrampleEvent event = new HorseTrampleEvent(rider, horse, target, damage, knockback,
+                Math.max(0, config.getInt("trample.cooldown-ticks", 20)));
+        Bukkit.getPluginManager().callEvent(event);
+        if (event.isCancelled() || !canApply(rider, horse, target, plugin.getConfig())) return;
+
+        if (!acceptedNativeDamage(rider, target, event.getDamage())
+                || !canApply(rider, horse, target, plugin.getConfig())) return;
+        targetCooldowns.put(target.getUniqueId(), currentTick + event.getCooldownTicks());
+        Vector velocity = event.getKnockback();
+        if (target.isValid() && !target.isDead() && velocity.lengthSquared() > 0.0) target.setVelocity(velocity);
+    }
+
+    /** Observe the real native event, including cancellations, without dispatching a second hit. */
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onNativeDamage(EntityDamageByEntityEvent event) {
+        DamageAttempt attempt = pendingDamage.get();
+        if (attempt != null && event.getEntity() == attempt.target && event.getDamager() == attempt.rider) {
+            attempt.events.add(event);
+        }
+    }
+
+    private boolean acceptedNativeDamage(Player rider, LivingEntity target, double damage) {
+        DamageAttempt previous = pendingDamage.get();
+        DamageAttempt attempt = new DamageAttempt(rider, target);
+        pendingDamage.set(attempt);
+        try {
+            // Zero-damage trample still asks native protection before applying its custom push.
+            target.damage(damage, rider);
+        } finally {
+            if (previous == null) pendingDamage.remove();
+            else pendingDamage.set(previous);
+        }
+        // Keep event references: even a later MONITOR decision is visible after damage returns.
+        // Reentrant damage must not let an accepted nested hit conceal a cancelled outer hit.
+        return !attempt.events.isEmpty() && attempt.events.stream().noneMatch(EntityDamageByEntityEvent::isCancelled);
+    }
+
+    private static final class DamageAttempt {
+        final Player rider;
+        final LivingEntity target;
+        final List<EntityDamageByEntityEvent> events = new ArrayList<>();
+
+        DamageAttempt(Player rider, LivingEntity target) {
+            this.rider = rider;
+            this.target = target;
+        }
+    }
+
+    private boolean canApply(Player rider, AbstractHorse horse, LivingEntity target, FileConfiguration config) {
+        SupportedMountType type = SupportedMountType.fromEntity(horse).orElse(null);
+        return task != null && config.getBoolean("trample.enabled", true) && rider.isOnline() && !rider.isDead()
+                && horse.isValid() && !horse.isDead() && rider.getVehicle() == horse
+                && rider.hasPermission(PermissionUtils.TRAMPLE) && WorldAccessPolicy.isEnabled(horse.getWorld())
+                && target.getWorld() == horse.getWorld() && type != null && type.isEnabled(config)
+                && isTrampleEnabled(config, type) && isValidTarget(target, rider, horse, config)
+                && isInHitArea(horse, target, config);
+    }
+
+    private boolean isInHitArea(AbstractHorse horse, LivingEntity target, FileConfiguration config) {
+        double radius = nonNegative(config.getDouble("trample.radius", 1.2));
+        if (radius <= 0.0 || !horse.getBoundingBox().expand(radius).overlaps(target.getBoundingBox())) return false;
+        Location location = horse.getLocation();
+        Vector forward = location.getDirection();
+        if (forward.lengthSquared() == 0.0) return false;
+        double angle = config.getDouble("trample.hit-angle-degrees", 90.0);
+        if (!Double.isFinite(angle)) angle = 90.0;
+        return isInsideHitCone(location, forward.normalize(), target, angle,
+                Math.cos(Math.toRadians(Math.max(0.0, Math.min(360.0, angle)) / 2.0)));
+    }
+
+    private static double nonNegative(double value) {
+        return Double.isFinite(value) ? Math.max(0.0, value) : 0.0;
     }
 
     private void cleanupCooldowns(long currentTick) {

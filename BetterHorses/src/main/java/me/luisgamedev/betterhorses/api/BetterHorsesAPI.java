@@ -9,6 +9,8 @@ import me.luisgamedev.betterhorses.traits.TraitRegistry;
 import me.luisgamedev.betterhorses.training.TrainingManager;
 import me.luisgamedev.betterhorses.utils.AttributeResolver;
 import me.luisgamedev.betterhorses.utils.HorseArmorUtils;
+import me.luisgamedev.betterhorses.utils.ItemStackSerialization;
+import me.luisgamedev.betterhorses.utils.HorseStats;
 import me.luisgamedev.betterhorses.utils.MountConfig;
 import me.luisgamedev.betterhorses.utils.SupportedMountType;
 import org.bukkit.Bukkit;
@@ -51,11 +53,31 @@ import java.util.Base64;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.UUID;
 import me.luisgamedev.betterhorses.utils.HorseDataValidator;
 import me.luisgamedev.betterhorses.growing.GrowthScale;
+import me.luisgamedev.betterhorses.growing.GrowthProgress;
+import me.luisgamedev.betterhorses.growing.GrowthState;
+import me.luisgamedev.betterhorses.growing.HorseGrowthData;
+import me.luisgamedev.betterhorses.growing.HorseGrowthData.Availability;
+import me.luisgamedev.betterhorses.growing.HorseSize;
+import me.luisgamedev.betterhorses.inspection.HorseInspectionManager;
+import me.luisgamedev.betterhorses.utils.NeuteringPolicy;
 
 public class BetterHorsesAPI {
+
+    /** Creates one empty container, or null when the optional feature is disabled. */
+    public static @Nullable ItemStack createEmptyHorseItem() { return createEmptyHorseItem(null); }
+
+    /** Formats with the player's PlaceholderAPI context; call on their owning thread. */
+    public static @Nullable ItemStack createEmptyHorseItem(@Nullable Player player) {
+        return me.luisgamedev.betterhorses.utils.EmptyHorseItems.create(player);
+    }
+
+    /** Identifies an empty container independently of the current feature setting. */
+    public static boolean isEmptyHorseItem(@Nullable ItemStack item) {
+        return me.luisgamedev.betterhorses.utils.EmptyHorseItems.isEmpty(item);
+    }
+
 
     /** Refresh after a silent placeholder, permission, or player-state change. Safe from any thread. */
     public static void refreshShaders(Player player) {
@@ -81,8 +103,9 @@ public class BetterHorsesAPI {
         LanguageManager lang = plugin.getLang();
         plugin.debugLog("API_CREATE_ITEM", "START", true, "Creating horse item health=" + health + ", speed=" + speed + ", jump=" + jump + ".");
         SupportedMountType targetMountType = mountType == null ? SupportedMountType.HORSE : mountType;
+        isNeutered = isNeutered && NeuteringPolicy.isEnabled(plugin.getConfig());
 
-        String genderSymbol = gender.equals("male") ? lang.getRaw(owner, "messages.gender-male") : gender.equals("female") ? lang.getRaw(owner, "messages.gender-female") : "?";
+        String genderSymbol = "male".equalsIgnoreCase(gender) ? lang.getRaw("messages.gender-male") : "female".equalsIgnoreCase(gender) ? lang.getRaw("messages.gender-female") : "?";
 
         String materialName = plugin.getConfig().getString("settings.horse-item", "SADDLE");
         Material material = Material.getMaterial(materialName.toUpperCase());
@@ -108,8 +131,9 @@ public class BetterHorsesAPI {
         data.set(BetterHorseKeys.NAME, PersistentDataType.STRING, (name == null ? "" : name).replace(ChatColor.GOLD.toString(), ""));
         data.set(BetterHorseKeys.STYLE, PersistentDataType.STRING, Horse.Style.WHITE.name());
         data.set(BetterHorseKeys.COLOR, PersistentDataType.STRING, Horse.Color.CREAMY.name());
-        data.set(BetterHorseKeys.GROWTH_STAGE, PersistentDataType.INTEGER, growth);
+        HorseGrowthData.write(data, GrowthState.initial(growth, System.currentTimeMillis()), Availability.DESPAWNED);
         data.set(BetterHorseKeys.MOUNT_TYPE, PersistentDataType.STRING, targetMountType.getEntityType().name());
+        HorseSize.ensure(data, plugin.getConfig());
         if (isNeutered) {
             data.set(BetterHorseKeys.NEUTERED, PersistentDataType.BYTE, (byte) 1);
         }
@@ -187,17 +211,20 @@ public class BetterHorsesAPI {
     }
 
     public static @Nullable AbstractHorse toHorse(@Nonnull ItemStack item, @Nonnull Player player) {
+        if (me.luisgamedev.betterhorses.utils.EmptyHorseItems.hasEmptyMarker(item)) return null;
+        normalizeStoredStats(item, player);
         ItemMeta meta = item.getItemMeta();
         if (meta == null) return null;
 
         PersistentDataContainer data = meta.getPersistentDataContainer();
+        HorseSize.ensure(data, BetterHorses.getInstance().getConfig());
+        item.setItemMeta(meta);
 
         Double health = data.get(BetterHorseKeys.HEALTH, PersistentDataType.DOUBLE);
         Double currentHealth = data.get(BetterHorseKeys.CURRENT_HEALTH, PersistentDataType.DOUBLE);
         Double speed = data.get(BetterHorseKeys.SPEED, PersistentDataType.DOUBLE);
         Double jump = data.get(BetterHorseKeys.JUMP, PersistentDataType.DOUBLE);
         String gender = data.get(BetterHorseKeys.GENDER, PersistentDataType.STRING);
-        String ownerUUID = data.get(BetterHorseKeys.OWNER, PersistentDataType.STRING);
         String styleStr = data.get(BetterHorseKeys.STYLE, PersistentDataType.STRING);
         String colorStr = data.get(BetterHorseKeys.COLOR, PersistentDataType.STRING);
         String saddleStr = data.get(BetterHorseKeys.SADDLE, PersistentDataType.STRING);
@@ -241,6 +268,26 @@ public class BetterHorsesAPI {
             return null;
         }
 
+        // Calculate on the detached item data. A failed or cancelled spawn must not
+        // consume elapsed time or reset the source item's growth clock.
+        FileConfiguration growthConfig = BetterHorses.getInstance().getConfig();
+        long growthNow = System.currentTimeMillis();
+        long growthInterval = GrowthProgress.intervalMillis(growthConfig.getInt("horse-growth-settings.time-until-adult", 60));
+        GrowthState restoredGrowth = growthStage != (storedStage == null ? 10 : storedStage)
+                ? GrowthState.initial(growthStage, growthNow)
+                : HorseGrowthData.read(data, growthStage, growthNow, growthInterval);
+        restoredGrowth = restoredGrowth.advance(growthNow, growthInterval,
+                MountConfig.isGrowthEnabled(growthConfig, mountType) && Availability.DESPAWNED.accrues(growthConfig));
+        growthStage = restoredGrowth.stage();
+
+        // Reject unreadable inventory data before inserting an incomplete replacement into the world.
+        try {
+            validateStoredInventory(data);
+        } catch (RuntimeException exception) {
+            BetterHorses.getInstance().getLogger().warning("Could not read stored mount inventory: " + exception.getMessage());
+            return null;
+        }
+
         AbstractHorse horse;
         try {
             if (camelHusk && mountType == SupportedMountType.CAMEL) {
@@ -274,9 +321,7 @@ public class BetterHorsesAPI {
                 horse.setBaby();
                 horse.setAgeLock(true);
             }
-            setAttribute(horse, AttributeResolver.generic("SCALE"), GrowthScale.forStage(growthStage, maxScale,
-                    horse.isAdult(), GrowthScale.babyScale(mountType.name(), Bukkit.getBukkitVersion())));
-            horse.getPersistentDataContainer().set(BetterHorseKeys.GROWTH_STAGE, PersistentDataType.INTEGER, growthStage);
+            HorseGrowthData.write(horse.getPersistentDataContainer(), restoredGrowth, Availability.LOADED);
         } else if (vanillaAge != null) {
             horse.setAge(vanillaAge);
             horse.setAgeLock(false);
@@ -284,17 +329,22 @@ public class BetterHorsesAPI {
 
         setAttribute(horse, AttributeResolver.generic("MAX_HEALTH"), health);
         setAttribute(horse, AttributeResolver.generic("MOVEMENT_SPEED"), speed);
-        setAttribute(horse, Attribute.valueOf("HORSE_JUMP_STRENGTH"), jump);
+        setAttribute(horse, AttributeResolver.horseJumpStrength(), jump);
         horse.setHealth(restoredHealth);
         horse.setTamed(true);
-        AnimalTamer restoredOwner = player;
-        if (ownerUUID != null) {
-            try { restoredOwner = Bukkit.getOfflinePlayer(UUID.fromString(ownerUUID)); }
-            catch (IllegalArgumentException ignored) { ownerUUID = null; }
-        }
-        horse.setOwner(restoredOwner);
+        // Horse items are transferable: the player spawning this item becomes its owner.
+        horse.setOwner(player);
 
         PersistentDataContainer horseData = horse.getPersistentDataContainer();
+        HorseSize.copy(data, horseData, BetterHorses.getInstance().getConfig());
+        double growthScale = MountConfig.isGrowthEnabled(BetterHorses.getInstance().getConfig(), mountType)
+                ? GrowthScale.forStageUnclamped(growthStage, maxScale, horse.isAdult(),
+                        GrowthScale.babyScale(mountType.name(), Bukkit.getBukkitVersion())) : 1.0D;
+        if (MountConfig.isGrowthEnabled(BetterHorses.getInstance().getConfig(), mountType)) {
+            HorseSize.apply(horse, growthScale, BetterHorses.getInstance().getConfig());
+        } else {
+            HorseSize.applyWithoutGrowth(horse, BetterHorses.getInstance().getConfig());
+        }
         horseData.set(BetterHorseKeys.BASE_HEALTH, PersistentDataType.DOUBLE,
                 data.getOrDefault(BetterHorseKeys.BASE_HEALTH, PersistentDataType.DOUBLE, health));
         horseData.set(BetterHorseKeys.BASE_SPEED, PersistentDataType.DOUBLE,
@@ -310,7 +360,7 @@ public class BetterHorsesAPI {
         horseData.set(BetterHorseKeys.TRAINING_BRUSH_COOLDOWN, PersistentDataType.LONG, brushTrainingCooldown);
         horseData.set(BetterHorseKeys.TRAINING_FEED_COOLDOWN, PersistentDataType.LONG, feedTrainingCooldown);
 
-        horseData.set(BetterHorseKeys.OWNER, PersistentDataType.STRING, restoredOwner.getUniqueId().toString());
+        horseData.set(BetterHorseKeys.OWNER, PersistentDataType.STRING, player.getUniqueId().toString());
         horseData.set(BetterHorseKeys.GENDER, PersistentDataType.STRING, gender);
         horseData.set(BetterHorseKeys.MOUNT_TYPE, PersistentDataType.STRING, mountType.getEntityType().name());
         if (camelHusk) {
@@ -318,6 +368,7 @@ public class BetterHorsesAPI {
         }
         copyTextureData(data, horseData);
         copyUndeadData(data, horseData);
+        TraitRegistry.copyCooldowns(data, horseData);
 
         if (trait != null && !trait.isBlank()) {
             horseData.set(BetterHorseKeys.TRAIT, PersistentDataType.STRING, trait);
@@ -330,7 +381,7 @@ public class BetterHorsesAPI {
         }
 
         if (customName != null && !customName.isBlank()) {
-            horse.setCustomName(customName);
+            horse.setCustomName(BetterHorses.getInstance().getLang().parseToString(player, customName));
             horse.setCustomNameVisible(true);
         }
 
@@ -341,20 +392,28 @@ public class BetterHorsesAPI {
             } catch (Exception ignored) {}
         }
 
-        if (saddleStr != null) {
+        if (saddleStr != null || saddleData != null) {
             ItemStack restoredSaddle = restoreEquipment(saddleData, saddleStr);
             if (restoredSaddle == null) throw new IllegalArgumentException("Invalid saddle data");
             horse.getInventory().setSaddle(restoredSaddle);
         }
         if (horse instanceof Llama llama) restoreLlama(llama, data);
         restoreChestContents(horse, chested != null && chested == (byte) 1, chestContents);
-        if (!undeadSkeleton && armorStr != null) {
+        if (!undeadSkeleton && (armorStr != null || armorData != null)) {
             ItemStack armorItem = restoreArmorItem(armorStr, armorData);
-            if (armorItem != null) {
-                HorseArmorUtils.setArmor(horse.getInventory(), armorItem);
-            }
+            if (armorItem == null) throw new IllegalArgumentException("Invalid armor data");
+            HorseArmorUtils.setArmor(horse.getInventory(), armorItem);
         }
 
+        // Restore gameplay bonuses only after genetic stats, training, and current HP are loaded.
+        // Recalculation preserves the stored health fraction and replaces its own modifiers.
+        TrainingManager.recalculateAndApplyBonuses(horse);
+        if (BetterHorses.getInstance().getHorseGrowthManager() != null) {
+            BetterHorses.getInstance().getHorseGrowthManager().reconcile(horse);
+        }
+        if (BetterHorses.getInstance().getTraitParticleTask() != null) {
+            BetterHorses.getInstance().getTraitParticleTask().reconcile(horse);
+        }
         return horse;
         } catch (RuntimeException exception) {
             BetterHorses.getInstance().getLogger().warning("Could not restore mount: " + exception.getMessage());
@@ -367,6 +426,7 @@ public class BetterHorsesAPI {
         BetterHorses plugin = BetterHorses.getInstance();
         LanguageManager lang = plugin.getLang();
         PersistentDataContainer data = horse.getPersistentDataContainer();
+        HorseSize.ensure(data, plugin.getConfig());
 
         boolean undeadSkeleton = horse instanceof SkeletonHorse && data.has(BetterHorseKeys.UNDEAD_SKELETON, PersistentDataType.BYTE);
         SupportedMountType mountType = undeadSkeleton
@@ -379,7 +439,6 @@ public class BetterHorsesAPI {
         NamespacedKey genderKey = BetterHorseKeys.GENDER;
         NamespacedKey traitKey = BetterHorseKeys.TRAIT;
         NamespacedKey neuterKey = BetterHorseKeys.NEUTERED;
-        NamespacedKey growthKey = BetterHorseKeys.GROWTH_STAGE;
         NamespacedKey cooldownKey = BetterHorseKeys.COOLDOWN;
 
         String gender;
@@ -396,22 +455,35 @@ public class BetterHorsesAPI {
         Long cooldown = data.has(cooldownKey, PersistentDataType.LONG) ? data.get(cooldownKey, PersistentDataType.LONG) : null;
 
         int growthStage;
+        GrowthState growthState = null;
         if (MountConfig.isGrowthEnabled(plugin.getConfig(), mountType)) {
-            growthStage = data.has(growthKey, PersistentDataType.INTEGER) ? data.get(growthKey, PersistentDataType.INTEGER) : 10;
+            if (plugin.getHorseGrowthManager() != null) {
+                growthState = plugin.getHorseGrowthManager().snapshot(horse);
+            }
+            if (growthState == null) {
+                long now = System.currentTimeMillis();
+                long interval = GrowthProgress.intervalMillis(plugin.getConfig().getInt("horse-growth-settings.time-until-adult", 60));
+                boolean occupied = horse.getPassengers().stream().anyMatch(passenger -> !HorseInspectionManager.isInspectionDisplay(passenger));
+                int initialStage = horse.isAdult() ? GrowthScale.MAX_STAGE : 1;
+                growthState = occupied && !data.has(BetterHorseKeys.GROWTH_PROGRESS_MILLIS, PersistentDataType.LONG)
+                        ? GrowthState.initial(data.getOrDefault(BetterHorseKeys.GROWTH_STAGE, PersistentDataType.INTEGER, initialStage), now)
+                        : HorseGrowthData.read(data, initialStage, now, interval).advance(now, interval, !occupied);
+                HorseGrowthData.write(data, growthState, occupied ? Availability.MOUNTED : Availability.LOADED);
+            }
+            growthStage = growthState.stage();
         } else {
             growthStage = 10;
         }
 
-        String genderSymbol = gender.equalsIgnoreCase("male") ? lang.getRaw(ownerOverride, "messages.gender-male") : gender.equalsIgnoreCase("female") ? lang.getRaw(ownerOverride, "messages.gender-female") : "?";
+        String genderSymbol = gender.equalsIgnoreCase("male") ? lang.getRaw("messages.gender-male") : gender.equalsIgnoreCase("female") ? lang.getRaw("messages.gender-female") : "?";
 
         TraitRegistry.revertDashBoostIfActive(horse);
         TrainingManager.ensureBaseStats(horse);
 
-        double maxHealth = horse.getAttribute(AttributeResolver.generic("MAX_HEALTH")).getBaseValue();
-        double currentHealth = HorseDataValidator.normalizeCurrentHealth(maxHealth, horse.getHealth());
-        double speed = horse.getAttribute(AttributeResolver.generic("MOVEMENT_SPEED")).getBaseValue();
-        AttributeInstance jumpAttr = horse.getAttribute(Attribute.valueOf("HORSE_JUMP_STRENGTH"));
-        double jump = jumpAttr != null ? jumpAttr.getBaseValue() : 0.0;
+        double maxHealth = HorseStats.maxHealth(horse);
+        double currentHealth = HorseDataValidator.normalizeCurrentHealth(maxHealth, HorseStats.currentHealth(horse));
+        double speed = HorseStats.speed(horse);
+        double jump = HorseStats.jump(horse);
 
         Horse.Style style = horse instanceof Horse ? ((Horse) horse).getStyle() : Horse.Style.WHITE;
         Horse.Color color = horse instanceof Horse ? ((Horse) horse).getColor() : Horse.Color.WHITE;
@@ -422,7 +494,22 @@ public class BetterHorsesAPI {
         if (carryingChest && !plugin.getConfig().getBoolean("settings.allow-chested-mount-despawn", false)) {
             return null;
         }
-        String serializedChestContents = carryingChest ? serializeStorageContents(horse.getInventory().getStorageContents()) : null;
+        // Finish every inventory serialization before returning a consumable horse item.
+        // A failed snapshot must leave the live mount available to the caller.
+        String serializedChestContents;
+        String serializedSaddle;
+        String serializedArmor;
+        String serializedDecor;
+        try {
+            serializedChestContents = carryingChest ? serializeStorageContents(inv.getStorageContents()) : null;
+            serializedSaddle = saddle == null ? null : Base64.getEncoder().encodeToString(ItemStackSerialization.serialize(saddle));
+            serializedArmor = armor == null ? null : Base64.getEncoder().encodeToString(ItemStackSerialization.serialize(armor));
+            ItemStack decor = horse instanceof Llama llama ? llama.getInventory().getDecor() : null;
+            serializedDecor = decor == null ? null : Base64.getEncoder().encodeToString(ItemStackSerialization.serialize(decor));
+        } catch (RuntimeException exception) {
+            plugin.getLogger().warning("Could not capture mount inventory: " + exception.getMessage());
+            return null;
+        }
 
         ItemStack item = new ItemStack(getHorseItemMaterial());
         ItemMeta meta = item.getItemMeta();
@@ -430,7 +517,7 @@ public class BetterHorsesAPI {
         PersistentDataContainer itemData = meta.getPersistentDataContainer();
 
         itemData.set(genderKey, PersistentDataType.STRING, gender);
-        String name = horse.getCustomName() != null ? horse.getCustomName() : mountType.getDisplayName(lang, ownerOverride);
+        String name = horse.getCustomName() != null ? horse.getCustomName() : mountType.getDisplayNameTemplate(lang);
         meta.setDisplayName(formatHorseItemName(lang, ownerOverride, name, genderSymbol));
 
         List<String> lore = buildHorseLore(
@@ -473,7 +560,9 @@ public class BetterHorsesAPI {
 
         itemData.set(BetterHorseKeys.STYLE, PersistentDataType.STRING, style.name());
         itemData.set(BetterHorseKeys.COLOR, PersistentDataType.STRING, color.name());
-        itemData.set(BetterHorseKeys.GROWTH_STAGE, PersistentDataType.INTEGER, growthStage);
+        HorseGrowthData.write(itemData, growthState == null ? GrowthState.initial(growthStage, System.currentTimeMillis()) : growthState,
+                Availability.DESPAWNED);
+        HorseSize.copy(data, itemData, plugin.getConfig());
         itemData.set(BetterHorseKeys.VANILLA_AGE, PersistentDataType.INTEGER, horse.getAge());
         itemData.set(BetterHorseKeys.MOUNT_TYPE, PersistentDataType.STRING, mountType.getEntityType().name());
         if (horse.getType().name().equals("CAMEL_HUSK")
@@ -481,16 +570,17 @@ public class BetterHorsesAPI {
             itemData.set(BetterHorseKeys.CAMEL_HUSK, PersistentDataType.BYTE, (byte) 1);
         }
         copyUndeadData(data, itemData);
+        TraitRegistry.copyCooldowns(data, itemData);
         if (trait != null) itemData.set(traitKey, PersistentDataType.STRING, trait.toLowerCase());
         if (isNeutered) itemData.set(neuterKey, PersistentDataType.BYTE, (byte) 1);
         if (cooldown != null) itemData.set(BetterHorseKeys.COOLDOWN, PersistentDataType.LONG, cooldown);
         if (saddle != null) {
             itemData.set(BetterHorseKeys.SADDLE, PersistentDataType.STRING, saddle.getType().name());
-            itemData.set(BetterHorseKeys.SADDLE_DATA, PersistentDataType.STRING, Base64.getEncoder().encodeToString(saddle.serializeAsBytes()));
+            itemData.set(BetterHorseKeys.SADDLE_DATA, PersistentDataType.STRING, serializedSaddle);
         }
         if (armor != null) {
             itemData.set(BetterHorseKeys.ARMOR, PersistentDataType.STRING, armor.getType().name());
-            itemData.set(BetterHorseKeys.ARMOR_DATA, PersistentDataType.STRING, Base64.getEncoder().encodeToString(armor.serializeAsBytes()));
+            itemData.set(BetterHorseKeys.ARMOR_DATA, PersistentDataType.STRING, serializedArmor);
         }
         if (carryingChest) {
             itemData.set(BetterHorseKeys.CHESTED, PersistentDataType.BYTE, (byte) 1);
@@ -501,9 +591,7 @@ public class BetterHorsesAPI {
         if (horse instanceof Llama llama) {
             itemData.set(BetterHorseKeys.LLAMA_STRENGTH, PersistentDataType.INTEGER, llama.getStrength());
             itemData.set(BetterHorseKeys.LLAMA_COLOR, PersistentDataType.STRING, llama.getColor().name());
-            ItemStack decor = llama.getInventory().getDecor();
-            if (decor != null) itemData.set(BetterHorseKeys.LLAMA_DECOR, PersistentDataType.STRING,
-                    Base64.getEncoder().encodeToString(decor.serializeAsBytes()));
+            if (serializedDecor != null) itemData.set(BetterHorseKeys.LLAMA_DECOR, PersistentDataType.STRING, serializedDecor);
         }
         applyResolvedTextureData(meta, readTextureData(data));
 
@@ -517,29 +605,44 @@ public class BetterHorsesAPI {
     }
 
     private static void restoreChestContents(AbstractHorse horse, boolean carryingChest, @Nullable String serializedContents) {
-        if (!(horse instanceof ChestedHorse chestedHorse) || !carryingChest) {
-            return;
+        if (!carryingChest) return;
+        if (!(horse instanceof ChestedHorse chestedHorse)) {
+            throw new IllegalArgumentException("Stored chest does not match mount type");
         }
         chestedHorse.setCarryingChest(true);
-        if (serializedContents == null || serializedContents.isBlank()) {
-            return;
-        }
+        // Older item formats could store only the empty-chest flag.
+        if (serializedContents == null) return;
         ItemStack[] contents = deserializeStorageContents(serializedContents);
-        if (contents != null) {
-            if (contents.length > horse.getInventory().getStorageContents().length) {
-                throw new IllegalArgumentException("Stored chest exceeds mount capacity");
-            }
-            horse.getInventory().setStorageContents(contents);
+        if (contents.length > horse.getInventory().getStorageContents().length) {
+            throw new IllegalArgumentException("Stored chest exceeds mount capacity");
         }
+        horse.getInventory().setStorageContents(contents);
     }
 
-    private static @Nullable ItemStack restoreEquipment(@Nullable String encoded, String legacyMaterial) {
-        if (encoded != null && !encoded.isBlank()) {
-            try { return ItemStack.deserializeBytes(Base64.getDecoder().decode(encoded)); }
-            catch (IllegalArgumentException exception) { return null; }
+    private static @Nullable ItemStack restoreEquipment(@Nullable String encoded, @Nullable String legacyMaterial) {
+        if (encoded != null) {
+            if (encoded.isBlank()) throw new IllegalArgumentException("Empty equipment payload");
+            return ItemStackSerialization.deserialize(Base64.getDecoder().decode(encoded));
         }
-        Material material = Material.matchMaterial(legacyMaterial);
-        return material == null ? null : new ItemStack(material);
+        Material material = legacyMaterial == null ? null : Material.matchMaterial(legacyMaterial);
+        return material == null || !material.isItem() ? null : new ItemStack(material);
+    }
+
+    private static void validateStoredInventory(PersistentDataContainer data) {
+        String saddle = data.get(BetterHorseKeys.SADDLE, PersistentDataType.STRING);
+        String saddleData = data.get(BetterHorseKeys.SADDLE_DATA, PersistentDataType.STRING);
+        if ((saddle != null || saddleData != null) && restoreEquipment(saddleData, saddle) == null) {
+            throw new IllegalArgumentException("Invalid stored saddle");
+        }
+        String armor = data.get(BetterHorseKeys.ARMOR, PersistentDataType.STRING);
+        String armorData = data.get(BetterHorseKeys.ARMOR_DATA, PersistentDataType.STRING);
+        if ((armor != null || armorData != null) && restoreEquipment(armorData, armor) == null) {
+            throw new IllegalArgumentException("Invalid stored armor");
+        }
+        String decor = data.get(BetterHorseKeys.LLAMA_DECOR, PersistentDataType.STRING);
+        if (decor != null) restoreEquipment(decor, Material.WHITE_CARPET.name());
+        String chest = data.get(BetterHorseKeys.CHEST_CONTENTS, PersistentDataType.STRING);
+        if (chest != null) deserializeStorageContents(chest);
     }
 
     private static void restoreLlama(Llama llama, PersistentDataContainer data) {
@@ -558,31 +661,41 @@ public class BetterHorsesAPI {
         }
     }
 
-    private static @Nullable String serializeStorageContents(ItemStack[] contents) {
+    private static String serializeStorageContents(ItemStack[] contents) {
+        if (contents == null || contents.length > 256) throw new IllegalArgumentException("Invalid chest inventory size");
         try (ByteArrayOutputStream byteOutput = new ByteArrayOutputStream();
              BukkitObjectOutputStream output = new BukkitObjectOutputStream(byteOutput)) {
             output.writeInt(contents.length);
-            for (ItemStack content : contents) {
-                output.writeObject(content);
-            }
+            for (ItemStack content : contents) output.writeObject(content);
             return Base64.getEncoder().encodeToString(byteOutput.toByteArray());
-        } catch (IOException ignored) {
-            return null;
+        } catch (IOException exception) {
+            throw new IllegalArgumentException("Could not serialize chest inventory", exception);
         }
     }
 
-    private static @Nullable ItemStack[] deserializeStorageContents(String serializedContents) {
-        try (ByteArrayInputStream byteInput = new ByteArrayInputStream(Base64.getDecoder().decode(serializedContents));
+    private static ItemStack[] deserializeStorageContents(String serializedContents) {
+        if (serializedContents == null || serializedContents.isBlank()) {
+            throw new IllegalArgumentException("Empty chest inventory payload");
+        }
+        if (serializedContents.length() > 12 * 1024 * 1024) throw new IllegalArgumentException("Stored chest is too large");
+        byte[] bytes = Base64.getDecoder().decode(serializedContents);
+        if (bytes.length > 8 * 1024 * 1024) throw new IllegalArgumentException("Stored chest is too large");
+        try (ByteArrayInputStream byteInput = new ByteArrayInputStream(bytes);
              BukkitObjectInputStream input = new BukkitObjectInputStream(byteInput)) {
+            input.setObjectInputFilter(info -> info.depth() > 64 || info.references() > 100_000
+                    || info.arrayLength() > 1_000_000 || info.streamBytes() > 8 * 1024 * 1024
+                    ? java.io.ObjectInputFilter.Status.REJECTED : java.io.ObjectInputFilter.Status.UNDECIDED);
             int length = input.readInt();
+            if (length < 0 || length > 256) throw new IOException("Invalid chest inventory size");
             ItemStack[] contents = new ItemStack[length];
             for (int i = 0; i < length; i++) {
                 Object object = input.readObject();
-                contents[i] = object instanceof ItemStack itemStack ? itemStack : null;
+                if (object != null && !(object instanceof ItemStack)) throw new IOException("Invalid chest inventory entry");
+                contents[i] = (ItemStack) object;
             }
             return contents;
-        } catch (IOException | ClassNotFoundException | IllegalArgumentException ignored) {
-            return null;
+        } catch (IOException | ClassNotFoundException | IllegalArgumentException exception) {
+            throw new IllegalArgumentException("Could not decode chest inventory", exception);
         }
     }
 
@@ -622,7 +735,7 @@ public class BetterHorsesAPI {
         ItemMeta meta = item.getItemMeta();
         if (meta == null) return HorseItemTextureData.empty();
         HorseItemTextureData pdcData = readTextureData(meta.getPersistentDataContainer());
-        Integer cmd = meta.hasCustomModelData() ? meta.getCustomModelData() : pdcData.getCustomModelData();
+        Integer cmd = meta.hasCustomModelData() ? Integer.valueOf(meta.getCustomModelData()) : pdcData.getCustomModelData();
         return new HorseItemTextureData(cmd, pdcData.getItemModel(), pdcData.getCitString(), pdcData.getModelString());
     }
 
@@ -645,14 +758,24 @@ public class BetterHorsesAPI {
     private static void copyUndeadData(PersistentDataContainer source, PersistentDataContainer target) {
         copyPdcKey(source, target, BetterHorseKeys.UNDEAD_SKELETON, PersistentDataType.BYTE);
         copyPdcKey(source, target, BetterHorseKeys.UNDEAD_ORIGINAL_TYPE, PersistentDataType.STRING);
-        copyPdcKey(source, target, BetterHorseKeys.UNDEAD_ORIGINAL_HEALTH, PersistentDataType.DOUBLE);
-        copyPdcKey(source, target, BetterHorseKeys.UNDEAD_ORIGINAL_SPEED, PersistentDataType.DOUBLE);
-        copyPdcKey(source, target, BetterHorseKeys.UNDEAD_ORIGINAL_JUMP, PersistentDataType.DOUBLE);
+        copyGeneticStat(source, target, BetterHorseKeys.UNDEAD_ORIGINAL_HEALTH);
+        copyGeneticStat(source, target, BetterHorseKeys.UNDEAD_ORIGINAL_SPEED);
+        copyGeneticStat(source, target, BetterHorseKeys.UNDEAD_ORIGINAL_JUMP);
         copyPdcKey(source, target, BetterHorseKeys.UNDEAD_ORIGINAL_COLOR, PersistentDataType.STRING);
         copyPdcKey(source, target, BetterHorseKeys.UNDEAD_ORIGINAL_STYLE, PersistentDataType.STRING);
+        copyPdcKey(source, target, BetterHorseKeys.UNDEAD_ORIGINAL_AGE, PersistentDataType.INTEGER);
+        copyPdcKey(source, target, BetterHorseKeys.UNDEAD_ORIGINAL_AGE_LOCK, PersistentDataType.BYTE);
+        copyPdcKey(source, target, BetterHorseKeys.UNDEAD_ORIGINAL_LLAMA_STRENGTH, PersistentDataType.INTEGER);
+        copyPdcKey(source, target, BetterHorseKeys.UNDEAD_ORIGINAL_LLAMA_COLOR, PersistentDataType.STRING);
         copyPdcKey(source, target, BetterHorseKeys.UNDEAD_ARMOR_DATA, PersistentDataType.BYTE_ARRAY);
         copyPdcKey(source, target, BetterHorseKeys.UNDEAD_CHESTED, PersistentDataType.BYTE);
         copyPdcKey(source, target, BetterHorseKeys.UNDEAD_CHEST_CONTENTS, PersistentDataType.STRING);
+    }
+
+    private static void copyGeneticStat(PersistentDataContainer source, PersistentDataContainer target, NamespacedKey key) {
+        if (!source.has(key, PersistentDataType.DOUBLE)) return;
+        Double value = HorseStats.stored(source, key);
+        if (value != null) target.set(key, PersistentDataType.DOUBLE, value);
     }
 
     private static <T, Z> void copyPdcKey(PersistentDataContainer source, PersistentDataContainer target, NamespacedKey key, PersistentDataType<T, Z> type) {
@@ -701,23 +824,12 @@ public class BetterHorsesAPI {
     }
 
     private static String formatHorseItemName(LanguageManager lang, @Nullable Player player, @Nullable String name, String genderSymbol) {
-        String displayName = name == null || name.isBlank() ? lang.getRaw(player, "messages.horse") : name;
+        String displayName = name == null || name.isBlank() ? lang.getRaw("messages.horse") : name;
         return lang.getFormattedRaw(player, "messages.horse-item-name", "%name%", displayName, "%gender%", genderSymbol);
     }
 
-    private static @Nullable ItemStack restoreArmorItem(String armorMaterial, @Nullable String serializedArmor) {
-        if (serializedArmor != null && !serializedArmor.isBlank()) {
-            try {
-                return ItemStack.deserializeBytes(Base64.getDecoder().decode(serializedArmor));
-            } catch (IllegalArgumentException ignored) {
-            }
-        }
-
-        try {
-            return new ItemStack(Material.valueOf(armorMaterial));
-        } catch (IllegalArgumentException ignored) {
-            return null;
-        }
+    private static @Nullable ItemStack restoreArmorItem(@Nullable String armorMaterial, @Nullable String serializedArmor) {
+        return restoreEquipment(serializedArmor, armorMaterial);
     }
 
     private static List<String> buildHorseLore(
@@ -871,13 +983,13 @@ public class BetterHorsesAPI {
                 }
             }
             case "training" -> {
-                String titleLine = TrainingManager.getTrainingTitleLine(data);
+                String titleLine = TrainingManager.getTrainingTitleLine(data, player);
                 if (!titleLine.isEmpty()) {
                     sectionLines.add(titleLine);
                 }
             }
             case "riding", "brushing", "feeding" -> {
-                String line = TrainingManager.getTrainingCategoryLine(data, part);
+                String line = TrainingManager.getTrainingCategoryLine(data, part, player);
                 if (!line.isEmpty()) {
                     sectionLines.add(line);
                 }
@@ -885,7 +997,7 @@ public class BetterHorsesAPI {
             case "blank" -> sectionLines.add("");
             default -> {
                 if (part.startsWith("literal:")) {
-                    sectionLines.add(ChatColor.translateAlternateColorCodes('&', rawPart.substring("literal:".length())));
+                    sectionLines.add(lang.parseToString(player, rawPart.substring("literal:".length())));
                 }
             }
         }
@@ -895,6 +1007,10 @@ public class BetterHorsesAPI {
 
     private static String formatStatLoreLine(FileConfiguration config, LanguageManager lang, @Nullable Player player, boolean speedStat, double value) {
         boolean blocksMode = "BLOCKS".equalsIgnoreCase(config.getString("stats.display-mode", "RAW"));
+        return formatStatLoreLine(lang, player, speedStat, value, blocksMode);
+    }
+
+    private static String formatStatLoreLine(LanguageManager lang, @Nullable Player player, boolean speedStat, double value, boolean blocksMode) {
         if (!blocksMode) {
             String formattedValue = String.format("%.4f", value);
             String legacyKey = speedStat ? "messages.lore-speed" : "messages.lore-jump";
@@ -929,6 +1045,7 @@ public class BetterHorsesAPI {
     }
 
     public static boolean isHorseItem(ItemStack itemStack) {
+        if (me.luisgamedev.betterhorses.utils.EmptyHorseItems.hasEmptyMarker(itemStack)) return false;
         if (itemStack == null || !itemStack.hasItemMeta()) return false;
         PersistentDataContainer data = itemStack.getItemMeta().getPersistentDataContainer();
         return data.has(BetterHorseKeys.GENDER, PersistentDataType.STRING)
@@ -936,6 +1053,60 @@ public class BetterHorsesAPI {
                 || (data.has(BetterHorseKeys.HEALTH, PersistentDataType.DOUBLE)
                 && data.has(BetterHorseKeys.SPEED, PersistentDataType.DOUBLE)
                 && data.has(BetterHorseKeys.JUMP, PersistentDataType.DOUBLE)));
+    }
+
+    /**
+     * Repair items written by the old training implementation. Only genetic stat fields
+     * and matching generated stat lore change; missing individual size data is also initialized.
+     * Equipment, custom lines, and other metadata stay intact.
+     * Call while owning the inventory that contains this stack.
+     */
+    public static boolean normalizeStoredStats(@Nullable ItemStack item, @Nullable Player viewer) {
+        if (!isHorseItem(item)) return false;
+        ItemMeta meta = item.getItemMeta();
+        PersistentDataContainer data = meta.getPersistentDataContainer();
+        Double previousSize = data.has(BetterHorseKeys.RANDOM_SIZE_MULTIPLIER, PersistentDataType.DOUBLE)
+                ? data.get(BetterHorseKeys.RANDOM_SIZE_MULTIPLIER, PersistentDataType.DOUBLE) : null;
+        double size = HorseSize.ensure(data, BetterHorses.getInstance().getConfig());
+        boolean sizeChanged = previousSize == null || Double.compare(previousSize, size) != 0;
+        Double oldHealth = data.get(BetterHorseKeys.HEALTH, PersistentDataType.DOUBLE);
+        Double oldSpeed = data.get(BetterHorseKeys.SPEED, PersistentDataType.DOUBLE);
+        Double oldJump = data.get(BetterHorseKeys.JUMP, PersistentDataType.DOUBLE);
+        Double health = HorseStats.stored(data, BetterHorseKeys.HEALTH);
+        Double speed = HorseStats.stored(data, BetterHorseKeys.SPEED);
+        Double jump = HorseStats.stored(data, BetterHorseKeys.JUMP);
+        if (health == null || speed == null || jump == null
+                || (health.equals(oldHealth) && speed.equals(oldSpeed) && jump.equals(oldJump))) {
+            return sizeChanged && item.setItemMeta(meta);
+        }
+
+        double current = HorseStats.storedCurrentHealth(data);
+        Double oldCurrent = data.get(BetterHorseKeys.CURRENT_HEALTH, PersistentDataType.DOUBLE);
+        if (oldCurrent == null) oldCurrent = oldHealth;
+        LanguageManager lang = BetterHorses.getInstance().getLang();
+        Map<String, String> replacements = new HashMap<>();
+        if (oldHealth != null && oldCurrent != null) {
+            replacements.put(ChatColor.GRAY + lang.getFormattedRaw(viewer, "messages.lore-health",
+                            "%value%", String.format("%.2f", oldCurrent), "%max%", String.format("%.2f", oldHealth)),
+                    ChatColor.GRAY + lang.getFormattedRaw(viewer, "messages.lore-health",
+                            "%value%", String.format("%.2f", current), "%max%", String.format("%.2f", health)));
+        }
+        for (boolean blocks : new boolean[]{false, true}) {
+            if (oldSpeed != null) replacements.put(formatStatLoreLine(lang, viewer, true, oldSpeed, blocks),
+                    formatStatLoreLine(lang, viewer, true, speed, blocks));
+            if (oldJump != null) replacements.put(formatStatLoreLine(lang, viewer, false, oldJump, blocks),
+                    formatStatLoreLine(lang, viewer, false, jump, blocks));
+        }
+        if (meta.hasLore()) {
+            List<String> lore = new ArrayList<>();
+            for (String line : meta.getLore()) lore.add(replacements.getOrDefault(line, line));
+            meta.setLore(lore);
+        }
+        data.set(BetterHorseKeys.HEALTH, PersistentDataType.DOUBLE, health);
+        data.set(BetterHorseKeys.CURRENT_HEALTH, PersistentDataType.DOUBLE, current);
+        data.set(BetterHorseKeys.SPEED, PersistentDataType.DOUBLE, speed);
+        data.set(BetterHorseKeys.JUMP, PersistentDataType.DOUBLE, jump);
+        return item.setItemMeta(meta);
     }
 
     public static void callSpawnEvent(AbstractHorse horse, ItemStack sourceItem, BetterHorseSpawnEvent.SpawnCause cause) {
@@ -965,7 +1136,7 @@ public class BetterHorsesAPI {
         String path = "traits." + raw.toLowerCase();
 
         if (lang.getConfig().contains(path)) {
-            return ChatColor.translateAlternateColorCodes('&', lang.getConfig().getString(path));
+            return lang.getConfig().getString(path);
         }
 
         return raw.substring(0, 1).toUpperCase() + raw.substring(1);

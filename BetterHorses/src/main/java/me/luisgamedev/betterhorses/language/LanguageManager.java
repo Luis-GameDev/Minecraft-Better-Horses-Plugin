@@ -5,6 +5,7 @@ import me.luisgamedev.betterhorses.BetterHorses;
 import net.kyori.adventure.platform.bukkit.BukkitAudiences;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
@@ -45,7 +46,9 @@ public class LanguageManager {
     private final BetterHorses plugin;
     private final BukkitAudiences audiences;
     private final MiniMessage miniMessage = MiniMessage.miniMessage();
-    private final LegacyComponentSerializer legacySerializer = LegacyComponentSerializer.legacySection();
+    // Bukkit's String-only item/entity APIs still need legacy text, but must retain RGB.
+    private final LegacyComponentSerializer legacySerializer = LegacyComponentSerializer.builder()
+            .character('§').hexColors().useUnusualXRepeatedCharacterHexFormat().build();
     private FileConfiguration lang;
 
     public LanguageManager(BetterHorses plugin, BukkitAudiences audiences) {
@@ -149,8 +152,13 @@ public class LanguageManager {
     }
 
     public Component parse(OfflinePlayer player, String message) {
+        return parse(player, message, TagResolver.empty());
+    }
+
+    /** Resolve external placeholders before the final MiniMessage parse, including protected insertions. */
+    public Component parse(OfflinePlayer player, String message, TagResolver placeholders) {
         String placeholderParsed = parsePlaceholders(player, message);
-        return miniMessage.deserialize(convertLegacyFormatting(placeholderParsed));
+        return miniMessage.deserialize(convertLegacyFormatting(placeholderParsed), placeholders);
     }
 
     public String parseToString(OfflinePlayer player, String message) {
@@ -166,7 +174,7 @@ public class LanguageManager {
         return message;
     }
 
-    private String parsePlaceholders(OfflinePlayer player, String message) {
+    protected String parsePlaceholders(OfflinePlayer player, String message) {
         if (player == null || !Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
             return message;
         }
@@ -175,10 +183,59 @@ public class LanguageManager {
 
     private String convertLegacyFormatting(String message) {
         StringBuilder converted = new StringBuilder(message.length());
+        boolean inTag = false;
+        char quote = 0;
         for (int i = 0; i < message.length(); i++) {
             char current = message.charAt(i);
+            // Tag arguments are data: an ampersand in a URL or command is not a color code.
+            if (inTag) {
+                converted.append(current);
+                if (quote != 0 && current == '\\' && i + 1 < message.length()
+                        && (message.charAt(i + 1) == quote || message.charAt(i + 1) == '\\')) {
+                    converted.append(message.charAt(++i));
+                } else if (quote != 0) {
+                    if (current == quote) quote = 0;
+                } else if (current == '\'' || current == '"') {
+                    quote = current;
+                } else if (current == '>') {
+                    inTag = false;
+                }
+                continue;
+            }
+            if (current == '\\' && i + 1 < message.length()
+                    && (message.charAt(i + 1) == '<' || message.charAt(i + 1) == '\\')) {
+                converted.append(current).append(message.charAt(++i));
+                continue;
+            }
+            if (current == '<' && startsTag(message, i + 1)) {
+                converted.append(current);
+                inTag = true;
+                continue;
+            }
             if ((current == '&' || current == '§') && i + 1 < message.length()) {
                 char code = Character.toLowerCase(message.charAt(i + 1));
+                if (code == '#' && i + 7 < message.length()) {
+                    String hex = message.substring(i + 2, i + 8);
+                    if (hex.chars().allMatch(value -> Character.digit(value, 16) >= 0)) {
+                        appendLegacyColor(converted, "#" + hex);
+                        i += 7;
+                        continue;
+                    }
+                }
+                if (code == 'x' && i + 13 < message.length()) {
+                    StringBuilder hex = new StringBuilder(6);
+                    for (int offset = 2; offset <= 12; offset += 2) {
+                        char marker = message.charAt(i + offset);
+                        char digit = message.charAt(i + offset + 1);
+                        if ((marker != '&' && marker != '§') || Character.digit(digit, 16) < 0) break;
+                        hex.append(digit);
+                    }
+                    if (hex.length() == 6) {
+                        appendLegacyColor(converted, "#" + hex);
+                        i += 13;
+                        continue;
+                    }
+                }
                 if (code == 'r') {
                     converted.append("<reset>");
                     i++;
@@ -186,7 +243,8 @@ public class LanguageManager {
                 }
                 String tag = LEGACY_MINIMESSAGE_TAGS.get(code);
                 if (tag != null) {
-                    converted.append('<').append(tag).append('>');
+                    if (Character.digit(code, 16) >= 0) appendLegacyColor(converted, tag);
+                    else converted.append('<').append(tag).append('>');
                     i++;
                     continue;
                 }
@@ -194,6 +252,25 @@ public class LanguageManager {
             converted.append(current);
         }
         return converted.toString();
+    }
+
+    private static boolean startsTag(String message, int start) {
+        int position = start;
+        if (position < message.length() && (message.charAt(position) == '/' || message.charAt(position) == '!')) position++;
+        int nameStart = position;
+        while (position < message.length()) {
+            char character = message.charAt(position);
+            if (!Character.isLetterOrDigit(character) && character != '_' && character != '-' && character != '#') break;
+            position++;
+        }
+        return position > nameStart && position < message.length()
+                && (message.charAt(position) == ':' || message.charAt(position) == '>');
+    }
+
+    private static void appendLegacyColor(StringBuilder converted, String color) {
+        // Legacy colors clear decorations, but must retain enclosing MiniMessage events/styles.
+        converted.append('<').append(color).append('>')
+                .append("<!bold><!italic><!underlined><!strikethrough><!obfuscated>");
     }
 
     private String serialize(Component component) {

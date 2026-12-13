@@ -18,6 +18,38 @@ world-filter:
 stats:
   display-mode: RAW
 
+# Sneak + right-click a supported horse with an empty main hand to inspect it.
+# Only the inspecting player can see the display. Text and colors are in language.yml.
+# Displays follow the horse as passengers and are never saved to the world.
+# Inspections close before mounting or breeding and are unavailable during love mode.
+horse-inspection:
+  enabled: true
+  # Only allow inspection of tamed mounts.
+  only-tamed: true
+  duration-seconds: 10
+  # Extra vertical offset above the horse's passenger position (0-8 blocks).
+  height-offset: 0.5
+  # Maximum distance from the horse before the inspection closes (1-64 blocks).
+  view-range: 16
+
+# Optional irreversible interaction: sneak + right-click your tamed horse with shears.
+# Requires betterhorses.neuter; betterhorses.bypass allows neutering another owner's horse.
+# Uses one durability point, honoring Unbreaking, unbreakable tools, and Creative mode.
+horse-neutering:
+  # Disables every new neutering action and unregisters /horse neuter when false.
+  # Existing neutered horses keep their permanent status. Reload to refresh commands.
+  enabled: true
+  shears-enabled: false
+
+# A private size multiplier, applied after the growth-stage size calculation.
+# Each new horse receives its own value; foals do not inherit their parents' sizes.
+# Missing values are assigned once, then retained on the horse and its item.
+# The multiplier is never shown in item lore or the inspection display.
+random-size-factor:
+  enabled: true
+  # 0.1 allows 10% smaller to 10% bigger. Valid range: 0.0 to 0.99.
+  factor: 0.1
+
 # Configure custom aliases for the /horse command
 command-aliases:
   # - bh
@@ -119,7 +151,7 @@ max-stats:
 horse-growth-settings:
 
   # If false, baby horses use vanilla aging, feeding, and size.
-  # Custom growth requires Paper 1.20.6 & Java 21 or above.
+  # Java 21 is required. Visible growth needs the server SCALE attribute, absent on 1.20.4.
   enabled: true
   mount-types:
     skeleton-horses: true
@@ -132,14 +164,25 @@ horse-growth-settings:
   # Minutes from newborn stage 1 to fully grown stage 10 (nine equal time intervals).
   time-until-adult: 3
 
+  # Count time while the horse's entity/chunk is unloaded, including server downtime.
+  # Growth catches up when it loads; chunks are never loaded just to grow a horse.
+  grow-while-unloaded: false
+
+  # Count time while the horse is despawned into a horse item; catch up on respawn.
+  grow-while-despawned: false
+
+  # With either setting disabled, partial progress toward the next stage is saved
+  # and resumes from that exact point when the horse is loaded/respawned again.
+  # Changing a setting applies to the absence interval when the horse returns.
+
   # Growth stage (1-10) at which a horse can be ridden and bred.
   # Becoming rideable adds one normal size step; growth continues to stage 10.
   # Baby model compensation follows the mount type and Minecraft version.
   ride-and-breed-threshhold: 7
 
-  # The maximum size a horse can reach, this is the scale applied to a vanilla sized horse
+  # Stage-10 baseline size, before the optional individual random-size multiplier.
   # If the value remains 1, an adult horse will be vanilla sized
-  # Newborns start at 50% of this value, then grow in nine equal steps to 100%.
+  # Newborns start at 50% of this baseline, then grow in nine equal steps to 100%.
   max-size: 1.3 # 30% bigger than vanilla
 
 # General settings
@@ -206,6 +249,14 @@ settings:
 
   # If enabled, players riding a horse cant be hit
   rider-invulnerable: false
+
+  # Automatically mount an adult horse after right-click or /horse spawn (sneak to bypass).
+  # Growth riding thresholds, world restrictions, and normal mounting permissions still apply.
+  allow-automatic-mounting: false
+
+  # Store the ridden horse when starting to sneak, after other plugins can cancel sneaking.
+  # Other dismount causes (such as death or teleportation) do not trigger storage.
+  allow-automatic-dismount: false
 
   # Fixes a vanilla bug where horses cant automatically climb from a path block onto a full block
   # because it exceeds their 1-block step height, only applies to mounted horses
@@ -338,7 +389,6 @@ traits:
     cooldown: 30
     duration: 10
 
-
   undead:
     enabled: true
     chance: 0.01
@@ -355,6 +405,8 @@ traits:
 
 # Horse training system
 training:
+  # Bonuses apply only during gameplay. Displayed/stored stats and breeding use
+  # the horse's original stats; training progress can still be shown separately.
   # Master toggle for all training categories
   enabled: true
 
@@ -403,3 +455,20 @@ training:
         GOLDEN_CARROT: 3.0
         GOLDEN_APPLE: 5.0
         ENCHANTED_GOLDEN_APPLE: 8.0
+
+# Optional reusable horse containers. Disabled preserves the original item behavior.
+empty-horse-items:
+  enabled: false
+  # Drop one empty container when an enabled supported mount dies.
+  drop-on-death: true
+  # Uses settings.horse-item and settings.texture for the result's appearance.
+  recipe:
+    enabled: true
+    result-amount: 1
+    shape:
+      - " L "
+      - "LSL"
+      - " L "
+    ingredients:
+      L: LEATHER
+      S: SADDLE
