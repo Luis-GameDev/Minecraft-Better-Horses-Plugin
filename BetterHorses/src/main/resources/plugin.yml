@@ -108,7 +108,7 @@ permissions:
 
   # Feature Permissions
   betterhorses.bypass:
-    description: Allows riding horses of other players
+    description: Allows riding, empty-item capture and shears neutering of other players' horses
 
   betterhorses.trample:
     description: Allows for the players horse to use the trample feature

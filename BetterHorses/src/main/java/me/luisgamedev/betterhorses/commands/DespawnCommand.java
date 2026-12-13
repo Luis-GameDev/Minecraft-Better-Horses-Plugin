@@ -44,6 +44,10 @@ public class DespawnCommand {
         BetterHorses plugin = BetterHorses.getInstance();
         LanguageManager lang = plugin.getLang();
         boolean emptyMode = EmptyHorseItems.isEnabled(plugin.getConfig());
+        if (emptyMode && !horse.isTamed()) {
+            lang.send(player, "messages.empty-horse-item-untamed");
+            return true;
+        }
         HorseItemTransaction transaction = emptyMode ? HorseItemTransaction.capture(plugin, player) : null;
         ItemStack empty = transaction == null ? null : transaction.copy();
         if (emptyMode && !BetterHorsesAPI.isEmptyHorseItem(empty)) {
@@ -68,7 +72,7 @@ public class DespawnCommand {
         }
 
         ItemStack item = BetterHorsesAPI.toItem(horse, player);
-        if (!current(plugin, player, horse, mountType, mounted, emptyMode)) return true;
+        if (!current(plugin, player, horse, mountType, mounted, emptyMode) || !ownerAllowed(plugin, player, horse)) return true;
         if (item == null) {
             lang.send(player, "messages.cant-despawn");
             return true;
@@ -126,17 +130,23 @@ public class DespawnCommand {
     private static boolean current(BetterHorses plugin, Player player, AbstractHorse horse, SupportedMountType type, boolean mounted, boolean emptyMode) {
         return HorseItemTransaction.ready(plugin, player) && HorseItemTransaction.owned(horse)
                 && horse.isValid() && !horse.isDead() && (!mounted || player.getVehicle() == horse)
-                && (mounted || horse.isTamed())
+                && (!emptyMode || horse.isTamed())
                 && emptyMode == EmptyHorseItems.isEnabled(plugin.getConfig())
                 && player.getWorld() == horse.getWorld() && player.hasPermission("betterhorses.despawn")
                 && type.isEnabled(plugin.getConfig());
     }
 
     private static boolean ownerAllowed(BetterHorses plugin, Player player, AbstractHorse horse) {
-        if (!plugin.getConfig().getBoolean("settings.restrict-mounting-to-owner", false)) return true;
         if (EmptyHorseItems.isEnabled(plugin.getConfig())) {
-            return horse.getOwner() != null && horse.getOwner().getUniqueId().equals(player.getUniqueId());
+            if (player.hasPermission("betterhorses.bypass")) return true;
+            AnimalTamer nativeOwner = horse.getOwner();
+            if (nativeOwner != null) return nativeOwner.getUniqueId().equals(player.getUniqueId());
+            String storedOwner = horse.getPersistentDataContainer().get(BetterHorseKeys.OWNER, PersistentDataType.STRING);
+            // A malformed nonblank owner is not evidence that the mount is ownerless.
+            return storedOwner == null || storedOwner.isBlank()
+                    || storedOwner.equalsIgnoreCase(player.getUniqueId().toString());
         }
+        if (!plugin.getConfig().getBoolean("settings.restrict-mounting-to-owner", false)) return true;
         String owner = horse.getPersistentDataContainer().get(BetterHorseKeys.OWNER, PersistentDataType.STRING);
         if (owner == null || owner.isBlank()) {
             AnimalTamer nativeOwner = horse.getOwner();

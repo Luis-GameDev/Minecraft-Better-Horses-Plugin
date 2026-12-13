@@ -12,6 +12,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Server;
+import org.bukkit.entity.AnimalTamer;
 import org.bukkit.entity.Horse;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
@@ -66,6 +67,51 @@ class EmptyHorseItemTransactionRegressionTest {
         Server original = Bukkit.getServer();
         field(Bukkit.class, "server").set(null, proxy(Server.class, (target, method, args) ->
                 method.getName().equals("getItemFactory") ? factory : method.invoke(original, args)));
+        captureBypass(f, false);
+    }
+
+    private static java.util.concurrent.atomic.AtomicBoolean captureBypass(Fixture f, boolean allowed) throws Exception {
+        var permission = new java.util.concurrent.atomic.AtomicBoolean(allowed);
+        Player original = f.player.handle;
+        Player player = proxy(Player.class, (target, method, args) ->
+                method.getName().equals("hasPermission") && "betterhorses.bypass".equals(args[0])
+                        ? permission.get() : method.invoke(original, args));
+        field(Actor.class, "handle").set(f.player, player);
+        return permission;
+    }
+
+    private static final class CaptureHorse {
+        AnimalTamer owner;
+        boolean tamed = true;
+
+        CaptureHorse(Fixture f, AnimalTamer owner) throws Exception {
+            this.owner = owner;
+            Horse original = f.horse.handle;
+            Horse horse = proxy(Horse.class, (target, method, args) -> switch (method.getName()) {
+                case "getOwner" -> this.owner;
+                case "isTamed" -> tamed;
+                default -> method.invoke(original, args);
+            });
+            field(Actor.class, "handle").set(f.horse, horse);
+            f.player.vehicle = horse;
+        }
+    }
+
+    private static void capture(Fixture f, int route) {
+        switch (route) {
+            case 0 -> assertTrue(DespawnCommand.despawnHorseToItem(f.player.handle));
+            case 1 -> {
+                f.config.set("settings.allow-automatic-dismount", true);
+                new HorseDismountListener().onPlayerSneak(new org.bukkit.event.player.PlayerToggleSneakEvent(f.player.handle, true));
+            }
+            case 2 -> {
+                f.player.vehicle = null;
+                var event = new org.bukkit.event.player.PlayerInteractEntityEvent(f.player.handle, f.horse.handle, org.bukkit.inventory.EquipmentSlot.HAND);
+                new HorseItemBlockerListener().onCaptureEmpty(event);
+                assertTrue(event.isCancelled());
+            }
+            default -> throw new AssertionError("Unknown capture route " + route);
+        }
     }
 
     private static ItemStack filled(Fixture f) {
@@ -356,8 +402,8 @@ class EmptyHorseItemTransactionRegressionTest {
         }
     }
 
-    @Test void rightClickCaptureRequiresTamingAndHonorsNativeOwnershipRestriction() throws Exception {
-        for (int scenario = 0; scenario < 4; scenario++) try (Fixture f = new Fixture()) {
+    @Test void rightClickCaptureRequiresTamingAndOwnershipRegardlessOfTheRidingRestriction() throws Exception {
+        for (int scenario = 0; scenario < 6; scenario++) try (Fixture f = new Fixture()) {
             prepare(f);
             new Inventory(f);
             f.held = empty(f);
@@ -365,22 +411,215 @@ class EmptyHorseItemTransactionRegressionTest {
             int test = scenario;
             Player other = f.actor(Player.class).handle;
             Horse horse = proxy(Horse.class, (target, method, args) -> switch (method.getName()) {
-                case "isTamed" -> test != 0;
+                case "isTamed" -> test != 0 && test != 5;
                 case "getOwner" -> test == 3 ? f.player.handle : other;
                 default -> f.horse.invoke(target, method, args);
             });
             field(Actor.class, "handle").set(f.horse, horse);
             f.config.set("settings.restrict-mounting-to-owner", test >= 2);
+            captureBypass(f, test >= 4);
             HorseItemBlockerListener listener = new HorseItemBlockerListener();
             var event = new org.bukkit.event.player.PlayerInteractEntityEvent(f.player.handle, horse, org.bukkit.inventory.EquipmentSlot.HAND);
             listener.onInteractEntity(event);
             assertFalse(event.isCancelled(), "The blocker must allow the dedicated capture handler");
             listener.onCaptureEmpty(event);
             assertTrue(event.isCancelled());
-            boolean captured = test == 1 || test == 3;
+            boolean captured = test == 3 || test == 4;
             assertEquals(!captured, f.horse.valid);
             assertEquals(captured, BetterHorsesAPI.isHorseItem(f.held));
             assertEquals(!captured, BetterHorsesAPI.isEmptyHorseItem(f.held));
+        }
+    }
+
+    @Test void everyEmptyCaptureRouteRequiresOwnershipOrExplicitBypassWithEitherRidingSetting() throws Exception {
+        for (int route = 0; route < 3; route++) for (boolean restricted : List.of(false, true))
+                for (boolean bypass : List.of(false, true)) try (Fixture f = new Fixture()) {
+            prepare(f);
+            Inventory inventory = new Inventory(f);
+            f.held = empty(f);
+            ItemStack source = f.held.clone();
+            new CaptureHorse(f, f.actor(Player.class).handle);
+            captureBypass(f, bypass);
+            f.config.set("settings.restrict-mounting-to-owner", restricted);
+
+            capture(f, route);
+
+            assertEquals(!bypass, f.horse.valid, "route=" + route + ", restricted=" + restricted);
+            assertEquals(bypass, BetterHorsesAPI.isHorseItem(f.held));
+            if (!bypass) assertEquals(source, f.held);
+            assertTrue(inventory.slots.isEmpty());
+        }
+    }
+
+    @Test void bypassNeverAllowsUntamedMountsOnAnyEmptyCaptureRoute() throws Exception {
+        for (int route = 0; route < 3; route++) try (Fixture f = new Fixture()) {
+            prepare(f);
+            new Inventory(f);
+            f.held = empty(f);
+            ItemStack source = f.held.clone();
+            CaptureHorse horse = new CaptureHorse(f, f.actor(Player.class).handle);
+            horse.tamed = false;
+            captureBypass(f, true);
+
+            capture(f, route);
+
+            assertTrue(f.horse.valid, "route=" + route);
+            assertEquals(source, f.held);
+        }
+    }
+
+    @Test void nativeOwnerIsAuthoritativeAndOnlyMissingNativeOwnersUseStoredOwnership() throws Exception {
+        for (int scenario = 0; scenario < 8; scenario++) try (Fixture f = new Fixture()) {
+            prepare(f);
+            new Inventory(f);
+            f.held = empty(f);
+            Player other = f.actor(Player.class).handle;
+            new CaptureHorse(f, scenario == 0 ? f.player.handle : scenario == 1 ? other : null);
+            String storedOwner = switch (scenario) {
+                case 0, 3 -> other.getUniqueId().toString();
+                case 1, 2 -> f.player.id.toString().toUpperCase(java.util.Locale.ROOT);
+                case 5 -> " ";
+                case 6 -> "not-a-uuid";
+                case 7 -> " " + f.player.id + " ";
+                default -> null;
+            };
+            if (storedOwner != null) f.horse.values.put(BetterHorseKeys.OWNER, storedOwner);
+
+            capture(f, 0);
+
+            boolean allowed = scenario == 0 || scenario == 2 || scenario == 4 || scenario == 5;
+            assertEquals(!allowed, f.horse.valid, "ownership scenario=" + scenario);
+            assertEquals(allowed, BetterHorsesAPI.isHorseItem(f.held));
+        }
+    }
+
+    @Test void ownershipAndTamingChangesDuringDespawnCallbacksAbortEveryCaptureRoute() throws Exception {
+        for (int route = 0; route < 3; route++) for (boolean tamingChanged : List.of(false, true))
+                try (Fixture f = new Fixture()) {
+            prepare(f);
+            Inventory inventory = new Inventory(f);
+            f.held = empty(f);
+            ItemStack source = f.held.clone();
+            CaptureHorse horse = new CaptureHorse(f, f.player.handle);
+            Player other = f.actor(Player.class).handle;
+            captureBypass(f, tamingChanged);
+            int[] callbacks = {0};
+            hookEvent(event -> {
+                if (event instanceof BetterHorseDespawnEvent) {
+                    callbacks[0]++;
+                    if (tamingChanged) horse.tamed = false;
+                    else horse.owner = other;
+                    f.config.set("settings.restrict-mounting-to-owner", false);
+                }
+            });
+
+            capture(f, route);
+
+            assertEquals(1, callbacks[0]);
+            assertTrue(f.horse.valid);
+            assertEquals(source, f.held);
+            assertTrue(inventory.slots.isEmpty());
+        }
+    }
+
+    public static class CaptureLanguage extends AuditLanguage {
+        Runnable callback;
+        public CaptureLanguage() { super(); }
+        @Override public String getFormattedRaw(org.bukkit.OfflinePlayer player, String key, Object... replacements) {
+            String text = super.getFormattedRaw(player, key, replacements);
+            if (key.equals("messages.horse-item-name")) callback.run();
+            return text;
+        }
+    }
+
+    @Test void ownershipChangeDuringItemFormattingAbortsBeforeTheDespawnEvent() throws Exception {
+        for (int route = 0; route < 3; route++) try (Fixture f = new Fixture()) {
+            prepare(f);
+            new Inventory(f);
+            f.held = empty(f);
+            ItemStack source = f.held.clone();
+            CaptureHorse horse = new CaptureHorse(f, f.player.handle);
+            Player other = f.actor(Player.class).handle;
+            var unsafe = (sun.misc.Unsafe) field(sun.misc.Unsafe.class, "theUnsafe").get(null);
+            CaptureLanguage language = (CaptureLanguage) unsafe.allocateInstance(CaptureLanguage.class);
+            initializeParser(language);
+            field(LanguageManager.class, "lang").set(language, new YamlConfiguration());
+            int[] formattingCalls = {0};
+            language.callback = () -> { formattingCalls[0]++; horse.owner = other; };
+            f.plugin.language = language;
+            int[] events = {0};
+            hookEvent(event -> { if (event instanceof BetterHorseDespawnEvent) events[0]++; });
+
+            capture(f, route);
+
+            assertEquals(1, formattingCalls[0]);
+            assertEquals(0, events[0], "an unauthorized capture must stop immediately after formatting");
+            assertTrue(f.horse.valid);
+            assertEquals(source, f.held);
+        }
+    }
+
+    @Test void revokingBypassDuringTheDespawnEventPreventsCapturingAnotherOwnersMount() throws Exception {
+        for (int route = 0; route < 3; route++) try (Fixture f = new Fixture()) {
+            prepare(f);
+            new Inventory(f);
+            f.held = empty(f);
+            ItemStack source = f.held.clone();
+            new CaptureHorse(f, f.actor(Player.class).handle);
+            var bypass = captureBypass(f, true);
+            int[] callbacks = {0};
+            hookEvent(event -> {
+                if (event instanceof BetterHorseDespawnEvent) {
+                    callbacks[0]++;
+                    bypass.set(false);
+                }
+            });
+
+            capture(f, route);
+
+            assertEquals(1, callbacks[0]);
+            assertTrue(f.horse.valid);
+            assertEquals(source, f.held);
+        }
+    }
+
+    @Test void ownershipChangeDuringRemainderDeliveryRollsBackTheFilledHandAndDroppedRemainder() throws Exception {
+        for (int route = 0; route < 3; route++) try (Fixture f = new Fixture()) {
+            prepare(f);
+            Inventory inventory = new Inventory(f);
+            inventory.full = true;
+            f.held = empty(f);
+            f.held.setAmount(2);
+            ItemStack source = f.held.clone();
+            CaptureHorse horse = new CaptureHorse(f, f.player.handle);
+            Player other = f.actor(Player.class).handle;
+            int[] drops = {0};
+            boolean[] removed = {false};
+            org.bukkit.World original = f.world;
+            org.bukkit.World world = proxy(org.bukkit.World.class, (target, method, args) -> {
+                if (method.getName().equals("dropItem")) {
+                    drops[0]++;
+                    horse.owner = other;
+                    ItemStack remainder = ((ItemStack) args[1]).clone();
+                    return proxy(Item.class, (item, getter, unused) -> switch (getter.getName()) {
+                        case "isValid" -> !removed[0];
+                        case "getUniqueId" -> f.horse.id;
+                        case "getItemStack" -> remainder;
+                        case "remove" -> { removed[0] = true; yield null; }
+                        default -> zero(getter.getReturnType());
+                    });
+                }
+                return method.invoke(original, args);
+            });
+            field(Fixture.class, "world").set(f, world);
+
+            capture(f, route);
+
+            assertEquals(1, drops[0]);
+            assertTrue(removed[0], "the staged remainder must be rolled back");
+            assertTrue(f.horse.valid);
+            assertEquals(source, f.held);
+            assertTrue(inventory.slots.isEmpty());
         }
     }
 
@@ -558,8 +797,9 @@ class EmptyHorseItemTransactionRegressionTest {
         private Inventory(Fixture f) throws Exception {
             this.f = f;
             handle = proxy(PlayerInventory.class, this::invoke);
+            Player original = f.player.handle;
             Player wrapped = proxy(Player.class, (target, method, args) ->
-                    method.getName().equals("getInventory") ? handle : f.player.invoke(target, method, args));
+                    method.getName().equals("getInventory") ? handle : method.invoke(original, args));
             field(Actor.class, "handle").set(f.player, wrapped);
         }
 

@@ -25,7 +25,7 @@ Visible growth/random size needs `SCALE`, which Minecraft 1.20.4 does not expose
 - Eleven configurable traits cover fire resistance/trails, slow falling, speed boosts, ice, knockback, invisibility, jump abilities, curse retaliation and undead transformation.
 - Ambient trait particles run only for loaded mounts with an enabled trait, on each mount's owning entity scheduler. Untraited mounts receive no recurring particle checks; startup and configuration reload discover existing mounts once.
 - Optional block speed effects, trample hits, rider buffs, particle/cooldown displays, item textures/lore layouts, MiniMessage and PlaceholderAPI integration.
-- World blacklist/whitelist and per-action permissions. Ownership restriction is **disabled by default**; enable `settings.restrict-mounting-to-owner` to enforce ownership for riding and despawning. `betterhorses.bypass` exempts riding; live shears neutering also accepts it.
+- World blacklist/whitelist and per-action permissions. Ownership restriction is **disabled by default**; enable `settings.restrict-mounting-to-owner` to enforce ownership for riding and ordinary despawning. Empty-item captures always enforce ownership. `betterhorses.bypass` exempts riding, empty-item capture and live shears neutering.
 - Private empty-hand inspection and optional live shears neutering, including on Folia. Both interactions respect entity ownership, permissions and world filtering.
 
 ## Neutering, inspection and size defaults
@@ -58,7 +58,7 @@ The size multiplier is omitted from item lore and inspection. Missing legacy val
 | Command | Permission | Notes |
 | --- | --- | --- |
 | `/horse spawn` | `betterhorses.spawn.command` | Restore main-hand horse item |
-| `/horse despawn` | `betterhorses.despawn` | Store ridden tamed mount; ownership restriction is configurable |
+| `/horse despawn` | `betterhorses.despawn` | Store ridden mount; empty-item capture requires a tamed owned mount or ownership bypass |
 | `/horse neuter` | `betterhorses.neuter` | Permanent item neutering; registered only when enabled |
 | `/horse info` | `betterhorses.info` | Also requires `debug.enabled` |
 | `/horse reload` | `betterhorses.reload` | Operator default; console supported |
@@ -96,7 +96,7 @@ Set `empty-horse-items.enabled: true` to require a reusable empty container for 
 
 With it enabled, `/horsecreate empty` gives one empty item to a player with `betterhorses.create`. A configurable shaped recipe is under `empty-horse-items.recipe`; the item uses the existing `settings.horse-item` material and texture settings. Names, lore, and feedback are configurable in `language.yml` and use the normal Adventure/PlaceholderAPI formatting pipeline.
 
-Hold an empty item in the main hand when using `/horse despawn` or automatic sneak capture, or right-click a tamed mount with it. Right-click capture requires `betterhorses.despawn` and permits another player's mount only when `settings.restrict-mounting-to-owner` is false. Capturing fills that held container; spawning a filled item returns one empty container to the hand. Stack remainders go to inventory or a dropped item; a cancelled exchange preserves the source. Existing stored chest-stack safeguards still apply.
+Hold an empty item in the main hand when using `/horse despawn` or automatic sneak capture, or right-click a tamed mount with it. All three empty-item capture routes require `betterhorses.despawn` and reject another player's mount unless the capturing player has `betterhorses.bypass`, regardless of `settings.restrict-mounting-to-owner`. The native Minecraft owner takes priority, with the stored BetterHorses owner used only when no native owner is present. Tamed mounts with no owner can be captured; ownership bypass never permits untamed mounts. Capturing fills that held container; spawning a filled item returns one empty container to the hand. Stack remainders go to inventory or a dropped item; a cancelled exchange preserves the source. Existing stored chest-stack safeguards still apply.
 
 `empty-horse-items.drop-on-death` defaults to true and drops one empty item when an enabled supported mount dies. Set it to false to disable that drop. Reload with `/horse reload` after changing settings or the recipe.
 
