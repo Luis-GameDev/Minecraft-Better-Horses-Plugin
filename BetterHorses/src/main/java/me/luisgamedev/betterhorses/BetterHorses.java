@@ -2,13 +2,17 @@ package me.luisgamedev.betterhorses;
 
 import me.luisgamedev.betterhorses.commands.CustomHorseCommand;
 import me.luisgamedev.betterhorses.commands.HorseCommand;
+import me.luisgamedev.betterhorses.commands.HorseCommandHelp;
+import me.luisgamedev.betterhorses.commands.HorseCommandAliases;
 import me.luisgamedev.betterhorses.commands.HorseCommandCompleter;
 import me.luisgamedev.betterhorses.commands.HorseCreateTabCompleter;
 import me.luisgamedev.betterhorses.growing.HorseGrowthManager;
+import me.luisgamedev.betterhorses.inspection.HorseInspectionManager;
 import me.luisgamedev.betterhorses.language.LanguageManager;
 import me.luisgamedev.betterhorses.listeners.HorseMountListener;
 import me.luisgamedev.betterhorses.listeners.*;
 import me.luisgamedev.betterhorses.scheduler.BetterHorsesScheduler;
+import me.luisgamedev.betterhorses.tasks.TraitParticleTask;
 import me.luisgamedev.betterhorses.shaders.PostProcessingManager;
 import me.luisgamedev.betterhorses.shaders.ShaderConfiguration;
 import me.luisgamedev.betterhorses.utils.WorldAccessPolicy;
@@ -49,20 +53,34 @@ public class BetterHorses extends JavaPlugin {
     private LanguageManager languageManager;
     private BukkitAudiences audiences;
     private ListenerRegistrationManager listenerRegistrationManager;
+    private HorseCommand horseCommandExecutor;
     private BetterHorsesScheduler scheduler;
     private HorseGrowthManager growthManager;
+    private TraitParticleTask traitParticleTask;
     private PostProcessingManager postProcessingManager;
+    private HorseInspectionManager horseInspectionManager;
+    private EmptyHorseItemListener emptyHorseItemListener;
 
 
     @Override
     public void onDisable() {
-        if (postProcessingManager != null) postProcessingManager.shutdown();
-        me.luisgamedev.betterhorses.traits.TraitRegistry.cleanupAll();
-        me.luisgamedev.betterhorses.utils.CooldownDisplay.cleanupAll();
-        if (growthManager != null) growthManager.shutdown();
-        if (listenerRegistrationManager != null) listenerRegistrationManager.shutdown();
-        if (scheduler != null) scheduler.shutdown();
-        if(audiences != null) audiences.close();
+        cleanupOnDisable("trait particles", () -> { if (traitParticleTask != null) traitParticleTask.shutdown(); });
+        cleanupOnDisable("empty horse items", () -> { if (emptyHorseItemListener != null) emptyHorseItemListener.shutdown(); });
+        cleanupOnDisable("inspection", () -> { if (horseInspectionManager != null) horseInspectionManager.shutdown(); });
+        cleanupOnDisable("postprocessing", () -> { if (postProcessingManager != null) postProcessingManager.shutdown(); });
+        cleanupOnDisable("traits", me.luisgamedev.betterhorses.traits.TraitRegistry::shutdown);
+        cleanupOnDisable("cooldown displays", me.luisgamedev.betterhorses.utils.CooldownDisplay::cleanupAll);
+        cleanupOnDisable("growth", () -> { if (growthManager != null) growthManager.shutdown(); });
+        cleanupOnDisable("listeners", () -> { if (listenerRegistrationManager != null) listenerRegistrationManager.shutdown(); });
+        cleanupOnDisable("scheduler", () -> { if (scheduler != null) scheduler.shutdown(); });
+        cleanupOnDisable("audiences", () -> { if (audiences != null) audiences.close(); });
+    }
+
+    private void cleanupOnDisable(String component, Runnable cleanup) {
+        try { cleanup.run(); }
+        catch (RuntimeException | LinkageError failure) {
+            getLogger().log(Level.WARNING, "Could not finish " + component + " cleanup; continuing plugin shutdown.", failure);
+        }
     }
 
     @Override
@@ -74,21 +92,29 @@ public class BetterHorses extends JavaPlugin {
         audiences = BukkitAudiences.create(this);
         debugLog("PLUGIN", "ENABLE_START", true, "Starting BetterHorses plugin bootstrap.");
         languageManager = new LanguageManager(this, audiences);
+        horseInspectionManager = new HorseInspectionManager(this);
 
         configureListeners();
         listenerRegistrationManager.synchronize();
+        horseInspectionManager.start();
 
         PluginCommand horseCommand = getCommand("horse");
         if (horseCommand != null) {
-            horseCommand.setTabCompleter(new HorseCommandCompleter());
-            horseCommand.setExecutor(new HorseCommand());
+            horseCommandExecutor = new HorseCommand();
+            horseCommand.setTabCompleter(new HorseCommandCompleter(horseCommandExecutor));
+            horseCommand.setExecutor(horseCommandExecutor);
+            updateHorseCommandUsage();
             applyHorseCommandAliases();
         }
         getCommand("horsecreate").setExecutor(new CustomHorseCommand());
         getCommand("horsecreate").setTabCompleter(new HorseCreateTabCompleter());
+        emptyHorseItemListener = new EmptyHorseItemListener(this);
+        emptyHorseItemListener.start();
 
         growthManager = new HorseGrowthManager(this);
         growthManager.start();
+        traitParticleTask = new TraitParticleTask(this);
+        traitParticleTask.start();
         postProcessingManager = new PostProcessingManager(this);
         postProcessingManager.start();
         debugLog("PLUGIN", "ENABLE_COMPLETE", true, "BetterHorses plugin enabled successfully.");
@@ -107,6 +133,10 @@ public class BetterHorses extends JavaPlugin {
     }
 
     public BetterHorsesScheduler scheduler() { return scheduler; }
+
+    public TraitParticleTask getTraitParticleTask() { return traitParticleTask; }
+
+    public HorseInspectionManager getHorseInspectionManager() { return horseInspectionManager; }
 
     /** Request a coalesced shader update; safe to call from any thread. */
     public void refreshShaders(org.bukkit.entity.Player player) {
@@ -133,9 +163,13 @@ public class BetterHorses extends JavaPlugin {
         updateYamlWithMissingSections("language.yml", true);
         reloadConfig();
         WorldAccessPolicy.reload(this);
+        if (traitParticleTask != null) traitParticleTask.reload();
         listenerRegistrationManager.synchronize();
         languageManager.reload();
+        if (emptyHorseItemListener != null) emptyHorseItemListener.reload();
         if (postProcessingManager != null) postProcessingManager.reload();
+        if (horseCommandExecutor != null) horseCommandExecutor.synchronizeSubcommands();
+        updateHorseCommandUsage();
         applyHorseCommandAliases();
         // The collection itself is a server snapshot; every player mutation is dispatched to
         // that player's scheduler rather than being performed from the reloading region.
@@ -249,6 +283,14 @@ public class BetterHorses extends JavaPlugin {
         getLogger().warning(message);
     }
 
+    private void updateHorseCommandUsage() {
+        PluginCommand command = getCommand("horse");
+        if (command != null && horseCommandExecutor != null) {
+            HorseCommandHelp.updateUsage(command, getServer().getHelpMap(),
+                    "/<command> <" + String.join("|", horseCommandExecutor.getRegisteredSubcommands()) + ">");
+        }
+    }
+
     private void applyHorseCommandAliases() {
         PluginCommand horseCommand = getCommand("horse");
         if (horseCommand == null) {
@@ -256,14 +298,12 @@ public class BetterHorses extends JavaPlugin {
             return;
         }
         List<String> aliases = getConfig().getStringList("command-aliases");
-        horseCommand.setAliases(aliases);
 
         try {
             Object server = Bukkit.getServer();
             Object commandMapObject = server.getClass().getMethod("getCommandMap").invoke(server);
             if (commandMapObject instanceof SimpleCommandMap commandMap) {
-                horseCommand.unregister(commandMap);
-                commandMap.register(getDescription().getName(), horseCommand);
+                aliases = HorseCommandAliases.refresh(horseCommand, commandMap, getDescription().getName(), aliases);
             } else {
                 getLogger().warning("Unable to refresh horse command aliases because the command map is unavailable.");
                 debugLog("PLUGIN", "COMMAND_ALIAS", false, "Command map was unavailable for alias refresh.");
@@ -285,9 +325,20 @@ public class BetterHorses extends JavaPlugin {
         // Mount permission enforcement is always active; owner restriction is an optional
         // second responsibility inside this same listener.
         defineCore("horse-mount", HorseMountListener::new);
+        defineCore("horse-dismount", HorseDismountListener::new);
         defineCore("horse-permission", HorsePermissionListener::new);
+        defineCore("horse-interactions", () -> new HorseInteractionListener(this, horseInspectionManager));
+        // Cleanup must also run in disabled worlds and after a world-filter change.
+        listenerRegistrationManager.define("horse-inspection-cleanup", () -> horseInspectionManager, () -> true,
+                listener -> getServer().getPluginManager().registerEvents(listener, this));
         listenerRegistrationManager.define("world-command", WorldCommandListener::new, () -> true,
                 listener -> getServer().getPluginManager().registerEvents(listener, this));
+
+        listenerRegistrationManager.define("training-data-lifecycle", () -> new TrainingDataLifecycleListener(this), () -> true,
+                listener -> {
+                    getServer().getPluginManager().registerEvents(listener, this);
+                    ((TrainingDataLifecycleListener) listener).start();
+                });
 
         listenerRegistrationManager.define("right-click-spawn", RightClickListener::new,
                 () -> getConfig().getBoolean("settings.allow-rightclick-spawn", true));
@@ -313,7 +364,7 @@ public class BetterHorses extends JavaPlugin {
         listenerRegistrationManager.define("trait-undead", UndeadTraitListener::new,
                 () -> traitsEnabled("undead"));
         listenerRegistrationManager.define("trait-passive", PassiveTraitListener::new,
-                () -> traitsEnabled("frosthooves", "featherhooves", "fireheart"));
+                () -> traitsEnabled("frosthooves", "featherhooves", "fireheart", "heavenhooves"));
         listenerRegistrationManager.define("trait-revenant-curse", RevenantCurseListener::new,
                 () -> traitsEnabled("revenantcurse"));
         listenerRegistrationManager.define("trait-jump", HorseJumpListener::new,

@@ -4,6 +4,7 @@ plugins {
 }
 
 shadowJar {
+    mergeServiceFiles()
     archiveClassifier.set('Folia')
     relocate 'net.kyori', 'me.luisgamedev.betterhorses.libs.kyori'
 }
@@ -56,7 +57,7 @@ tasks.named('check') {
 }
 
 group = 'dev.luisgamedev'
-version = '7.0'
+version = '7.2'
 
 repositories {
     mavenLocal()
